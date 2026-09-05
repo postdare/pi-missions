@@ -90,6 +90,15 @@ function norm(p: string): string {
 
 /** 返回拒绝原因;null = 放行 */
 export function gateCheck(g: GateInput): string | null {
+	// 相位能力矩阵的细粒度落点。setActiveTools 是同一条规则的粗粒度实现(矩阵外的
+	// 工具模型压根看不见),但闸门只依赖 STATE,不依赖"模型看不看得见":工具可见性
+	// 被时序或别的扩展改写时,I2 不能跟着一起失效。矩阵外的工具(第三方扩展、MCP)
+	// 因此在 mission 活跃期间一律拦住 —— 相位能力矩阵是白名单,不是提示。
+	// done/halted 例外:mission 已经结束,指针还指着它不等于还该管着这个会话 ——
+	// 那时人多半已经回去干别的了,再拦就是拿一个结束的 mission 扣住整个 pi。
+	if (g.phase !== "done" && g.phase !== "halted" && !toolsForPhase(g.phase, g.tier).includes(g.toolName)) {
+		return `当前相位(${g.phase})不允许工具 ${g.toolName}`;
+	}
 	if (g.delegationPending && !READONLY.has(g.toolName) && g.toolName !== "mission_integrate") return "委派批次未结算，主工作区只读；请先 mission_integrate 选择集成或 accept: [] 丢弃";
 	// 换脑硬阻断:只读工具放行,其余一律拦住
 	if (g.pendingHandoff && !READONLY.has(g.toolName)) {

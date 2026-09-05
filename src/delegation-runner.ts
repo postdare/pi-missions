@@ -1,7 +1,7 @@
 /** 委派编排：采集事实 → core 准入 → SDK → 封存 → 显式发布；不裁决任务。 */
 import * as crypto from "node:crypto";
 import * as path from "node:path";
-import { integrationError, openBatch, validateDelegation, WORKER_CONCURRENCY, type DelegationBatch, type WorkItem, type WorkerReceipt } from "./core/delegation.ts";
+import { DELEGATION_RUNNING, integrationError, openBatch, validateDelegation, WORKER_CONCURRENCY, type DelegationBatch, type WorkItem, type WorkerReceipt } from "./core/delegation.ts";
 import { DelegationStore } from "./store/delegation.ts";
 import { findTask } from "./store/mission.ts";
 import { statePaths } from "./store/paths.ts";
@@ -14,13 +14,23 @@ export class DelegationRunner {
 	private control?: AbortController;
 	/** 测试通过同一创建 seam 注入可控会话；生产默认走真实 SDK。 */
 	factory?: WorkerFactory;
+	private pending = false;
 	constructor(rt: Runtime) { this.rt = rt; }
 	cancel(): void { this.control?.abort(); }
+	/**
+	 * 委派正占着执行屏障。宿主的写与提交据此**立刻**被拒 —— 排到它后面等,
+	 * 同一条消息里的 write 要挂到整批 worker 收束(默认每路 15 分钟)才拿到拒绝。
+	 * 集成/丢弃不看这个标志:那是取消一个跑飞批次的唯一出口。
+	 */
+	get busy(): boolean { return this.pending; }
 	private store(): DelegationStore {
 		const rt = this.rt;
 		return new DelegationStore(rt.cwd, path.join(statePaths(rt.layout, rt.active!.state.missionId).dir, "delegations"), rt.config.missionsDir);
 	}
 	async delegate(ctx: any, reason: string, items: WorkItem[], signal?: AbortSignal, progress?: (text: string) => void): Promise<DelegationBatch> {
+		// 入队前置位:一旦排进屏障就再也不会提前返回,所以判断必须发生在 run() 之外。
+		if (this.pending) throw new Error(DELEGATION_RUNNING);
+		this.pending = true;
 		return this.rt.executionAccess.run(async () => {
 			const rt = this.rt;
 			const a = rt.active;
@@ -76,7 +86,7 @@ export class DelegationRunner {
 				signal?.removeEventListener("abort", abort);
 				if (this.control === control) this.control = undefined;
 			}
-		});
+		}).finally(() => { this.pending = false; });
 	}
 	async integrate(ctx: any, batchId: string, accept: string[]): Promise<DelegationBatch> {
 		return this.rt.executionAccess.run(async () => {

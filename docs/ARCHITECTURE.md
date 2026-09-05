@@ -964,6 +964,8 @@ quick 档不落盘、不走 `validatePlan()`,`acceptanceCriteria` 恒为空,
   但它与 mission **不能同时用**(8.7)。
 - 相位切换用 `setActiveTools` 改写工具集,**所有相位**都会隐藏其它扩展的工具
   (白名单语义,DO 也不例外);mission 结束时按 `profile.json` 记下的现场还原(4.11.1)。
+  `gateCheck()` 按同一份矩阵再拦一遍 —— 可见性被时序或别的扩展改写时,白名单不能
+  跟着失效(done/halted 例外:mission 已经结束,不该再扣住整个会话)。
 - 并行工具执行下 `tool_call` 不保证看到同批次兄弟工具的结果;闸门只依赖已提交 SNAPSHOT。
 - 内存态不可信:pi 在 newSession/reload/重启时重建扩展实例。所有关键路径
   (session_start、驱动类命令)都从 CURRENT 指针 + SNAPSHOT.json 重附着。
@@ -1034,8 +1036,10 @@ worker 是 SDK `AgentSession`,资源加载器为空、无 bash、无递归委派
 
 - **I2** —— 委派期间主工作区只读:Runtime 把 edit/write/bash/submit 与委派/集成放进同一
   `ExecutionAccess` 串行队列,execute 时重查 `gateCheck()`;批次未结算时非只读工具
-  一律拒(而不仅靠 `setActiveTools` 隐藏)。worker 副本在 `missions/state/` 下,
-  冻结件闸门对它不适用,因为它不写主工作区。
+  一律拒(而不仅靠 `setActiveTools` 隐藏)。委派**正在运行**时宿主的写与提交是立刻拒,
+  不排进队列 —— 排队等于挂到整批 worker 收束(每路默认 15 分钟)才拿到拒绝。
+  没有活动 mission 时内置写工具完全不接管,普通会话保持 pi 原本的并行写。
+  worker 副本在 `missions/state/` 下,冻结件闸门对它不适用,因为它不写主工作区。
 - **I7** —— 发布时由 `DELEGATION_SETTLED` 原子记账 `touchedFiles` / `touchedPublicApi`,
   不依赖宿主 `tool_result` 钩子(worker 的工具调用本来就不经过它)。
 - **I3** —— worker 的 produced **不是** PASS:集成后仍由执行者提交、原 CHECK 判定。

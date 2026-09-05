@@ -61,15 +61,21 @@ test("两路真实文件工具重叠运行；主区集成后记账，原 CHECK �
 	await rt.runCheck(ctx);
 	assert.equal(rt.active!.state.phase, "done");
 });
-test("同轮 delegate/write/submit 在执行时重新准入，不能偷写或提前 CHECK", async (t) => {
+test("同轮 delegate/write/submit 在执行时重新准入，而且是立刻拒不是排队等", async (t) => {
 	const { rt, ctx, cwd } = await fixture(t);
-	rt.delegation.factory = writer();
+	let release!: () => void;
+	const barrier = new Promise<void>((r) => { release = r; });
+	rt.delegation.factory = writer(() => barrier);
 	const delegated = rt.delegation.delegate(ctx, "独立实现", [items[0]]);
-	const write = rt.executeMutation("write", { path: "foreign.txt" }, async () => fs.writeFileSync(path.join(cwd, "foreign.txt"), "不该写"));
-	const submitted = rt.applyEvent({ type: "SUBMIT", at: Date.now() }, ctx);
-	const [b] = await Promise.all([delegated, assert.rejects(write, /委派批次未结算/)]);
-	assert.ok((await submitted).error);
+	// 委派还卡在 barrier 上就要拿到拒绝。排进执行屏障的话这两条要等整批 worker
+	// 收束(默认每路 15 分钟)才回来 —— 那不是屏障,那是挂死。
+	await assert.rejects(rt.executeMutation("write", { path: "foreign.txt" }, async () => fs.writeFileSync(path.join(cwd, "foreign.txt"), "不该写")), /主工作区只读/);
+	assert.match((await rt.applyEvent({ type: "SUBMIT", at: Date.now() }, ctx)).error!, /主工作区只读/);
+	await assert.rejects(rt.delegation.delegate(ctx, "再来一批", [items[1]]), /主工作区只读/);
+	release();
+	const b = await delegated;
 	assert.equal(fs.existsSync(path.join(cwd, "foreign.txt")), false);
+	// 批次已结算(丢弃)之后恢复普通 DO
 	await rt.delegation.integrate(ctx, b.id, []);
 	await rt.executeMutation("write", { path: "foreign.txt" }, async () => fs.writeFileSync(path.join(cwd, "foreign.txt"), "现在可写"));
 });

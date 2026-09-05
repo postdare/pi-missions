@@ -39,6 +39,8 @@ export type DelegationEvent =
 	| { type: "DELEGATION_SETTLED"; at: number; batchId: string; accept: string[]; files: { path: string; publicApi: boolean }[] }
 	| { type: "DELEGATION_INTERRUPTED"; at: number; batchId: string; reason: string };
 
+/** 委派占着执行屏障时对宿主写/提交的拒绝理由。含"主工作区只读",与闸门的说法对齐。 */
+export const DELEGATION_RUNNING = "委派正在运行，主工作区只读；等本批 worker 收束后再写，或 /mission workers cancel 丢弃";
 export const WORKER_CAP = 6;
 export const BATCH_CAP = 4;
 export const WORKER_CONCURRENCY = 2;

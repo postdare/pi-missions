@@ -1489,7 +1489,7 @@ test("L3 落点是 DEFINE:归档旧计划、重置提问预算、换脑简报按
 
 	// 换脑完成后回到 DEFINE：execute-time 闸门同样拒绝写，不只依赖工具可见性。
 	await rt.applyEvent({ type: "HANDOFF_DONE", at: Date.now() }, ctx);
-	assert.match(rt.gate("write", { path: "src/main.ts" })!, /当前相位不允许/);
+	assert.match(rt.gate("write", { path: "src/main.ts" })!, /当前相位\(define\)不允许/);
 	const tools = toolsForPhase(rt.active!.state.phase);
 	assert.ok(tools.includes("mission_define") && !tools.includes("mission_write_plan"));
 

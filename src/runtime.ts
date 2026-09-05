@@ -55,7 +55,7 @@ import {
 } from "./briefs.ts";
 import { ExecutionAccess } from "./execution-access.ts";
 import { DelegationRunner } from "./delegation-runner.ts";
-import { openBatch } from "./core/delegation.ts";
+import { DELEGATION_RUNNING, openBatch } from "./core/delegation.ts";
 import { CheckRunner } from "./check-runner.ts";
 import {
 	applyRole,
@@ -170,6 +170,9 @@ export class Runtime {
 
 	/** 宿主写工具在 execute 时再检查，和委派/发布/SUBMIT 共用排队入口。 */
 	async executeMutation<T>(name: string, input: Record<string, unknown>, operation: () => Promise<T>): Promise<T> {
+		// 队列里可能压着一整轮委派(默认每路 15 分钟)。不先看一眼就入队,同一条消息里的
+		// write 要挂到批次收束才拿到拒绝 —— 屏障要的是"立刻拒",不是"等着拒"。
+		if (this.delegation.busy) throw new Error(DELEGATION_RUNNING);
 		return this.executionAccess.run(async () => {
 			if (this.closed) throw new Error("会话已销毁，拒绝旧写入");
 			const reason = this.gate(name, input);
@@ -559,6 +562,11 @@ export class Runtime {
 
 	async applyEvent(ev: MissionEvent, ctx: any): Promise<TransitionResult> {
 		if (ev.type === "ABORT") this.delegation.cancel();
+		// 同 executeMutation：提交也不能排在委派后面等。集成/丢弃不看这个标志——
+		// 那是取消一个跑飞批次的出口,拦住它就没人能收场了。
+		if (ev.type === "SUBMIT" && this.delegation.busy) {
+			return { state: (this.active?.state ?? null) as never, effects: [], error: DELEGATION_RUNNING };
+		}
 		const apply = async () => {
 			const r = await this.eventAccess.run(() => this.commitEvent(ev, ctx));
 			if (!r.error) {
@@ -941,7 +949,6 @@ export class Runtime {
 	gate(toolName: string, input: Record<string, unknown>): string | null {
 		const a = this.active;
 		if (!a) return null;
-		if (a.state.phase !== "done" && a.state.phase !== "halted" && !toolsForPhase(a.state.phase, a.state.tier).includes(toolName)) return `当前相位不允许工具 ${toolName}`;
 		return gateCheck({
 			phase: a.state.phase,
 			tier: a.state.tier,
