@@ -62,6 +62,8 @@ function renderAcBlock(
 		: "  (尚未冻结:本相位的产出就是可执行的 AC,由 mission_write_plan 提交)";
 }
 
+import { openBatch } from "./core/delegation.ts";
+
 export function renderStateCard(
 	plan: MissionPlan,
 	state: MissionState,
@@ -159,12 +161,22 @@ export function renderStateCard(
 		}
 	}
 	if (state.phase === "do" && task && task.kind !== "spike") {
-		lines.push(`你只需完成 ${task.id}。完成后调用 mission_submit,不要自行判定通过。`);
+		const batch = openBatch(state);
+		if (batch) {
+			lines.push(`协作批次 ${batch.id}：${batch.status}，主区只读；先 mission_integrate 选择工作项或 accept: [] 丢弃。`);
+			for (const r of batch.receipts) lines.push(`  ${r.id} ${r.status}：${r.summary}`);
+			if (batch.error) lines.push(`协作错误：${batch.error}`);
+		} else {
+			if (state.tier !== "quick") lines.push("可自行实现，也可 mission_delegate 单 worker 或多项并行；worker 无 shell，候选需集成后自测。");
+			lines.push(`你只需完成 ${task.id}。完成后调用 mission_submit,不要自行判定通过。`);
+		}
 	}
 	return lines.join("\n");
 }
 
 export function renderDoBrief(plan: MissionPlan, state: MissionState, spikeReportRel?: string | null): string {
+	const batch = openBatch(state);
+	if (batch) return `协作 ${batch.id} 处于 ${batch.status}。先 mission_integrate 选择已封存工作项（或 accept: [] 丢弃）；integrating 用原选择 ${JSON.stringify(batch.accepted)} 恢复，不能提交或换脑。`;
 	const task = state.currentTask ? findTask(plan, state.currentTask) : undefined;
 	const t = state.currentTask ? state.tasks[state.currentTask] : undefined;
 	if (task?.kind === "spike") {

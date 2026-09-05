@@ -44,6 +44,7 @@ import type {
 	Verdict,
 } from "./types.ts";
 import { applyFailure, decide, evaluateManualEscalation, resetAfterEscalation } from "./breaker.ts";
+import { transitionDelegation, unsettledDelegationError } from "./delegation-state.ts";
 import { tierRank } from "./tier.ts";
 import { evaluatePlanReview, PLAN_REJECT_CAP } from "./review.ts";
 
@@ -80,7 +81,18 @@ function shouldHandoffOnAdvance(tier: Tier): boolean {
 }
 
 export function transition(state: MissionState, event: MissionEvent): TransitionResult {
+	if (["SUBMIT", "HANDOFF_REQUEST", "ESCALATE", "PLAN_FROZEN"].includes(event.type)) {
+		const error = unsettledDelegationError(state);
+		if (error) return reject(state, error);
+	}
+	if (event.type === "ABORT" && state.delegations?.some((b) => b.status === "integrating")) return reject(state, "发布事务未收敛，先恢复发布，不能丢弃未知写入");
 	switch (event.type) {
+		case "DELEGATION_STARTED":
+		case "DELEGATION_COLLECTED":
+		case "DELEGATION_INTEGRATING":
+		case "DELEGATION_SETTLED":
+		case "DELEGATION_INTERRUPTED":
+			return transitionDelegation(state, event);
 		case "RECORD_TOUCHED_FILE": {
 			const touchedFiles = state.metrics.touchedFiles.includes(event.path)
 				? state.metrics.touchedFiles

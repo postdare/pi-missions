@@ -110,10 +110,19 @@ export function registerCommands(pi: any, getRuntime: GetRuntime): void {
 			}
 
 			// pi 重建扩展实例后内存态丢失(newSession/reload/重启)——先从磁盘接上再干活(I1)
-			const ATTACH_FIRST = new Set(["next", "verify", "escalate", "plan", "abort", "models"]);
+			const ATTACH_FIRST = new Set(["next", "verify", "escalate", "plan", "abort", "models", "workers"]);
 			if (ATTACH_FIRST.has(sub)) await rt.ensureAttached(ctx);
 
 			switch (sub) {
+				case "workers": {
+					if (rest.trim() !== "cancel") return notifyUsage(ctx, "用法:/mission workers cancel；批次历史见 /mission status");
+					const batch = rt.active?.state.delegations?.find((b) => b.status !== "settled");
+					if (!batch) return notifyUsage(ctx, "没有未结委派批次");
+					rt.delegation.cancel();
+					try { await rt.delegation.integrate(ctx, batch.id, []); ctx.ui.notify("worker 已取消，候选已丢弃，主工作区未集成。", "info"); }
+					catch (e) { ctx.ui.notify(`未能丢弃:${String(e)}`, "warning"); }
+					break;
+				}
 				case "tier": {
 					// 手动设定档位指示(不经面板);取消按 Esc,不再提供 off 子命令
 					const t = rest.trim();

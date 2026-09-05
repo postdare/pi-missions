@@ -8,6 +8,7 @@
 
 // ─────────────────────────────── 基础枚举 ───────────────────────────────
 
+import type { DelegationBatch, DelegationEvent } from "./delegation.ts";
 import type { TaskKind } from "./spike.ts";
 import type { ScoutFinding } from "./scout.ts";
 
@@ -30,7 +31,7 @@ export type EscalationLevel = 1 | 2 | 3;
  * scout 要便宜地并发查四件事。合并了就没法把扇出指到一个小模型上,
  * 而"便宜"正是扇出这个工具存在的全部前提(I7)。
  */
-export type Role = "planner" | "executor" | "verifier" | "escalator" | "scout";
+export type Role = "planner" | "executor" | "verifier" | "escalator" | "scout" | "worker";
 
 /** 单角色累计 token 用量(单位:个,不是美元) */
 export interface RoleTokenUsage {
@@ -177,6 +178,8 @@ export interface MissionMetrics {
 }
 
 export interface MissionState {
+	/** 已委派批次；旧 snapshot 缺省为空。工作项不参与任务级熔断。 */
+	delegations?: DelegationBatch[];
 	missionId: string;
 	tier: Tier;
 	phase: Phase;
@@ -270,6 +273,7 @@ export interface MissionState {
 // ─────────────────────────────── 状态机 I/O ───────────────────────────────
 
 export type MissionEvent =
+	| DelegationEvent
 	/** DEFINE 用掉一轮提问(闸门判定在 core/define.ts,机器只记账 + 存结账快照) */
 	| { type: "DEFINE_ASKED"; at: number; settled: string[] }
 	/** 人对第 N 轮提问作答(问答页收到的答案,已按 core/define.ts 的 normalizeAskAnswers 规整) */

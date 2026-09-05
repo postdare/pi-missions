@@ -53,6 +53,9 @@ import {
 	renderHandoffBrief,
 	renderScoutEnvelope,
 } from "./briefs.ts";
+import { ExecutionAccess } from "./execution-access.ts";
+import { DelegationRunner } from "./delegation-runner.ts";
+import { openBatch } from "./core/delegation.ts";
 import { CheckRunner } from "./check-runner.ts";
 import {
 	applyRole,
@@ -147,6 +150,33 @@ const BASELINE_TIMEOUT_MS = 600_000;
 
 export class Runtime {
 	private closed = false;
+	readonly executionAccess = new ExecutionAccess();
+	private readonly eventAccess = new ExecutionAccess();
+	readonly delegation = new DelegationRunner(this);
+
+	/**
+	 * 已在受控 execute 里记过账的 tool_call id。tool_result 钩子据此认领,
+	 * 而不是按工具名一刀切跳过 —— 万一包装没生效(比如别的扩展又覆盖了一层 edit),
+	 * 记账要能自动落回钩子那条路,不能静默消失(I7)。
+	 */
+	private readonly accounted = new Set<string>();
+	markAccounted(toolCallId: string): void {
+		this.accounted.add(toolCallId);
+	}
+	/** 返回 true 表示这一条已经记过账,钩子不必再记。 */
+	consumeAccounted(toolCallId: string): boolean {
+		return this.accounted.delete(toolCallId);
+	}
+
+	/** 宿主写工具在 execute 时再检查，和委派/发布/SUBMIT 共用排队入口。 */
+	async executeMutation<T>(name: string, input: Record<string, unknown>, operation: () => Promise<T>): Promise<T> {
+		return this.executionAccess.run(async () => {
+			if (this.closed) throw new Error("会话已销毁，拒绝旧写入");
+			const reason = this.gate(name, input);
+			if (reason) throw new Error(reason);
+			return operation();
+		});
+	}
 
 	/** 宿主已销毁的扩展不能再提交异步结果或访问旧 pi/ctx。 */
 	get sessionActive(): boolean {
@@ -155,6 +185,7 @@ export class Runtime {
 
 	onSessionShutdown(): void {
 		this.closed = true;
+		this.delegation.cancel();
 		this.diagnostics?.dispose();
 		this.diagnostics = null;
 		// 不等待核验结束:它的 finally 可能正在等待本次会话替换完成。
@@ -404,6 +435,8 @@ export class Runtime {
 			);
 			if (cancelled.error) return { error: cancelled.error };
 		}
+		try { await this.delegation.recover(ctx); }
+		catch (e) { this.warn(ctx, `委派发布恢复受阻:${String(e)}。保留 journal，解决冲突后再次 mission_integrate。`); }
 		this.pi.setActiveTools(this.toolsForActivePhase());
 		const role = ROLE_OF[this.active.state.phase];
 		if (role) await applyRole(this.pi, ctx, role, this.modelsConfig(), (m) => this.warn(ctx, m));
@@ -525,6 +558,20 @@ export class Runtime {
 	// ─────────────────────────── 事件应用与效果翻译 ───────────────────────────
 
 	async applyEvent(ev: MissionEvent, ctx: any): Promise<TransitionResult> {
+		if (ev.type === "ABORT") this.delegation.cancel();
+		const apply = async () => {
+			const r = await this.eventAccess.run(() => this.commitEvent(ev, ctx));
+			if (!r.error) {
+				// 不持提交锁执行 effects：CONFIRM 会再次调用 applyEvent。
+				await this.translateEffects(r.effects, ctx);
+				this.refreshWidget(ctx);
+			}
+			return r;
+		};
+		return ev.type === "SUBMIT" ? this.executionAccess.run(apply) : apply();
+	}
+
+	private async commitEvent(ev: MissionEvent, ctx: any): Promise<TransitionResult> {
 		if (!this.active) return { state: null as never, effects: [], error: "无活动 mission" };
 		if (this.closed) return { state: this.active.state, effects: [], error: "会话已结束,异步结果已丢弃" };
 		const attached = this.active;
@@ -580,8 +627,6 @@ export class Runtime {
 			this.active.plan = previousPlan;
 			return { state: previousState, effects: [], error: persistError };
 		}
-		await this.translateEffects(r.effects, ctx);
-		this.refreshWidget(ctx);
 		return r;
 	}
 
@@ -768,7 +813,7 @@ export class Runtime {
 		if (phase === "do" || phase === "plan" || phase === "define") {
 			if (await this.maybePromote(ctx)) return;
 			// 上下文水位守卫:压缩是有损的,换脑是无损的(状态在仓库里)
-			if (!a.state.pendingHandoff) {
+			if (!a.state.pendingHandoff && !openBatch(a.state)) {
 				const usage = ctx.getContextUsage();
 				const watermark = this.config.contextWatermark ?? 0.5;
 				if (usage?.percent != null && usage.percent / 100 > watermark) {
@@ -896,6 +941,7 @@ export class Runtime {
 	gate(toolName: string, input: Record<string, unknown>): string | null {
 		const a = this.active;
 		if (!a) return null;
+		if (a.state.phase !== "done" && a.state.phase !== "halted" && !toolsForPhase(a.state.phase, a.state.tier).includes(toolName)) return `当前相位不允许工具 ${toolName}`;
 		return gateCheck({
 			phase: a.state.phase,
 			tier: a.state.tier,
@@ -904,6 +950,7 @@ export class Runtime {
 			input,
 			missionsDirName: this.config.missionsDir,
 			spikeReportPath: this.currentSpikeReport()?.rel ?? null,
+			delegationPending: !!openBatch(a.state),
 		});
 	}
 

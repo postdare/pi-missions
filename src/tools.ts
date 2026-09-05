@@ -10,6 +10,7 @@
  */
 
 import { Type } from "typebox";
+import { delegationText, delegationComponent } from "./ui/delegation-view.ts";
 import type { Runtime } from "./runtime.ts";
 import { renderScoutProgress } from "./briefs.ts";
 import { scoutCallComponent, scoutResultComponent, type ScoutToolDetails } from "./ui/scout-view.ts";
@@ -393,6 +394,44 @@ export function registerMissionTools(pi: any, getRuntime: GetRuntime): void {
 				],
 				details: { ok: true },
 			};
+		},
+	});
+
+	pi.registerTool({
+		name: "mission_delegate",
+		description: "[DO impl] 可选的任务内协作：简单改动自己做；一个工作项委派单 worker，多个独立工作项并行（最多4项、2并发，每 attempt 累计6项）。worker 在私有副本修改精确 writePaths，无 shell/测试/递归权限。只引用当前任务冻结 AC。全部收束后返回候选，随后必须 mission_integrate 集成或丢弃，不能提前提交。",
+		parameters: Type.Object({
+			reason: Type.String({ minLength: 1, maxLength: 4000 }),
+			items: Type.Array(Type.Object({
+				id: Type.String({ pattern: "^[a-zA-Z0-9_-]{1,40}$" }),
+				task: Type.String({ minLength: 1, maxLength: 12000 }),
+				writePaths: Type.Array(Type.String(), { minItems: 1, maxItems: 20, description: "精确仓库相对文件路径；各项不得重叠，不支持 glob、删除和二进制" }),
+				acIds: Type.Array(Type.String(), { minItems: 1 }),
+			}), { minItems: 1, maxItems: 4 }),
+		}),
+		async execute(_id: string, params: any, signal: any, onUpdate: any, ctx: any) {
+			const rt = getRuntime(ctx);
+			try {
+				const b = await rt.delegation.delegate(ctx, params.reason, params.items, signal, (text) => {
+					try { onUpdate?.({ content: [{ type: "text", text }], details: {} }); } catch { /* 进度失败不影响产物 */ }
+				});
+				return { content: [{ type: "text", text: delegationText(b) }], details: { batch: b } };
+			} catch (e) { return toolError(String(e)); }
+		},
+		renderCall(args: any, theme: any) { return delegationComponent(`任务内协作 · ${args?.items?.length ?? 0} worker\n${args?.reason ?? ""}`, theme); },
+		renderResult(result: any, _options: any, theme: any) { return delegationComponent((result.content ?? []).filter((x: any) => x.type === "text").map((x: any) => x.text).join("\n"), theme); },
+	});
+
+	pi.registerTool({
+		name: "mission_integrate",
+		description: "[DO] 对已封存批次选择要集成的工作项；accept: [] 丢弃全部。未选项一并丢弃。L0 校验身份、hash和基准后发布，冲突不自动解决。integrating 中断批次以原选择重调可恢复；此动作不是验收。",
+		parameters: Type.Object({ batchId: Type.String(), accept: Type.Array(Type.String(), { maxItems: 4 }) }),
+		async execute(_id: string, params: any, signal: any, _update: any, ctx: any) {
+			try {
+				if (signal?.aborted) return toolError("集成已取消");
+				const b = await getRuntime(ctx).delegation.integrate(ctx, params.batchId, params.accept);
+				return { content: [{ type: "text", text: delegationText(b) }], details: { batch: b } };
+			} catch (e) { return toolError(String(e)); }
 		},
 	});
 

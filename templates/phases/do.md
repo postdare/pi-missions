@@ -6,6 +6,17 @@
 2. 有 PREV FAILURE 就先弄明白上次为什么失败再动手 —— 同一思路换汤不换药会触发熔断。
 3. 完成后调用 `mission_submit`。**提交不等于通过**,判定由系统执行,不要自己宣布完成。
 
+## 任务内协作(standard/complex 可选)
+
+改动简单就自己做;遇到可独立拆出的工作项时,可以用 `mission_delegate` 委派 worker:
+
+- 每个工作项给**精确的 writePaths 文件清单**与任务说明,各项之间不得重叠;最多 4 项、并发 2。
+- worker 在私有副本里修改,没有 shell、不能跑测试、不能递归委派;它的产出只是**候选**,
+  需要你用 `mission_integrate` 选择集成(accept: [] 则全部丢弃)。
+- 批次未结算期间主工作区只读,也不能 `mission_submit`;集成后由你自测再提交,
+  **worker 的"做完了"永远不等于 PASS** —— 判定仍然走 CHECK。
+
+
 提交前可以自己先跑一遍 State Card 给出的 `verify.sh <分支>` 看退出码,绿了再提交 ——
 这能省掉整轮 CHECK 的开销。
 

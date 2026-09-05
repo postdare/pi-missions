@@ -108,12 +108,14 @@ skills/         随包分发的 pi skill(入场导览:该不该开 mission、选
    并行工具执行时序不保证。相位能力矩阵在 `toolsForPhase()`。
 5. **AC 冻结后只读** —— 三道锁:工具集切换、`gate.ts` 拦 `missions/state/`
    (snapshot 与所有 generation)的 edit/write、bash 写操作粗检。别加绕过其中任何一道的"方便入口"。
-6. **子 agent 一律只读,而且没有 bash** —— `VERIFIER_TOOLS` / `SCOUT_TOOLS` 是同一份名单。
-   子 agent 的工具调用不经过宿主会话的 `tool_call` / `tool_result` 钩子,所以能写工作区的
-   子 agent 会同时废掉三条:I2 的冻结件闸门、I7 的 `touchedFiles` 记账、编辑级增量反馈
-   (docs/ARCHITECTURE.md 8.7 有对照表)。**能跑任意命令就能写文件**,所以"没有 bash"
-   与"没有 edit/write"是同一条约束,不是两条。加新的子 agent 按这个模子:只读 + 结论
-   经结构化工具回到 L0,判定权留在 core 的纯函数里。
+6. **子 agent 的判定权一律不外放** —— verifier / scout 只读且没有 bash
+   (`VERIFIER_TOOLS` / `SCOUT_TOOLS` 是同一份名单);DO 相位的实现 worker 可写,
+   但只能写**私有副本**里的精确 writePaths,产物要经 `mission_integrate` 受控发布,
+   判定权仍然留在 core 的纯函数里。子 agent 的工具调用不经过宿主会话的
+   `tool_call` / `tool_result` 钩子,所以能写**主工作区**的子 agent 会同时废掉三条:
+   I2 的冻结件闸门、I7 的 `touchedFiles` 记账、编辑级增量反馈
+   (docs/ARCHITECTURE.md 8.7 有对照表)。**能跑任意命令就能写文件**,所以
+   "没有 bash"与"没有 edit/write"是同一条约束,不是两条。
 7. **`mission_submit` 不接受任何参数** —— 判定依据必须先于执行冻结(I2/I3)。
    任何让执行者事后补判定标准的改动都是在拆这套设计。
 

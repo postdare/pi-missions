@@ -9,6 +9,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 export interface MissionsConfig {
+	/** standard/complex DO 可自主委派；false 显式禁用。 */
+	delegationEnabled?: boolean;
+	/** 每个 worker 总时长毫秒，缺省 15 分钟。 */
+	workerTimeoutMs?: number;
 	/** missions 目录名,默认 "missions"(与目标仓库已有目录冲突时改这里) */
 	missionsDir: string;
 	/** 编辑级增量检查命令(§8.2),如 "npx tsc --noEmit" / "mvn -q compile"。未配置则关闭 */

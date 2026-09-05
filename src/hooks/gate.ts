@@ -48,7 +48,7 @@ export function toolsForPhase(phase: Phase, tier: Tier = "standard"): string[] {
 				? [...READONLY, "mission_criterion"]
 				: [...READONLY, "mission_write_plan", "mission_scout"];
 		case "do":
-			return [...BUILTIN_ALL, "mission_submit"];
+			return [...BUILTIN_ALL, "mission_submit", ...(tier === "quick" ? [] : ["mission_delegate", "mission_integrate"])];
 		case "check":
 			// CHECK 由 L0 执行(verify.sh + 进程内 Verifier AgentSession),LLM 无回合
 			return [...READONLY];
@@ -66,6 +66,8 @@ export function toolsForPhase(phase: Phase, tier: Tier = "standard"): string[] {
 }
 
 export interface GateInput {
+	/** 未结批次期间主区只读，选择集成/丢弃是唯一写出口。 */
+	delegationPending?: boolean;
 	phase: Phase;
 	tier: Tier;
 	/** 换脑挂起原因;非 null 时硬阻断一切写操作(Q10,唯一出口是 /mission next) */
@@ -88,6 +90,7 @@ function norm(p: string): string {
 
 /** 返回拒绝原因;null = 放行 */
 export function gateCheck(g: GateInput): string | null {
+	if (g.delegationPending && !READONLY.has(g.toolName) && g.toolName !== "mission_integrate") return "委派批次未结算，主工作区只读；请先 mission_integrate 选择集成或 accept: [] 丢弃";
 	// 换脑硬阻断:只读工具放行,其余一律拦住
 	if (g.pendingHandoff && !READONLY.has(g.toolName)) {
 		return `换脑挂起中(${g.pendingHandoff}):当前会话上下文已被判定为污染/超载,` +

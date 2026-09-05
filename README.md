@@ -509,11 +509,27 @@ mission 结束(done / halted)时按开工那一刻记下的现场还原,包括�
 | 上下文隔离 | 委派子任务、只回压缩结论 | **换脑**:整会话替换 + 从 SNAPSHOT 重附着 | 崩溃安全 —— 子 agent 的上下文是易失的 |
 | 调研隔离 | 一个 scout agent 返回摘要 | 按代价排的三级阶梯:**自己读** → **`mission_scout` 并行侦查** → **spike** | 产物都在仓库里,可审计、可续、可回看 |
 
-**写工作区的任务级并行不做。** 并行执行者共享同一个工作区,hard 证据不再可归因(T1 的分支红了
-可能是 T2 改坏的),失败签名、冻结基线的红绿、regression 分类会同时失去意义 ——
-而这些正是这套系统敢说"通过"的全部依据。
+**写主工作区的任务级并行不做;但 DO 相位内的任务级协作已经内置**(见下一节):
+worker 只写私有副本,产物经受控发布集成,hard 证据仍可归因。
 (`mission_scout` 的并行不在此列:它只读,谁也改不了谁看到的东西。)更细的代码落点见
 [docs/ARCHITECTURE.md §8.7](./docs/ARCHITECTURE.md)。
+
+## DO 委派(任务内协作)
+
+standard/complex 的 DO 相位,执行者可以把可独立拆分的工作项交给并行 worker,
+也可以完全不委派自己做 —— 简单改动委派是纯开销:
+
+1. **`mission_delegate`**:每个工作项给精确的 `writePaths` 文件清单与任务说明,
+   各项不得重叠;最多 4 项、并发 2、每 attempt 累计 6 项。
+2. worker 在 `missions/state/<id>/delegations/` 下的**私有副本**里修改,
+   无 shell、不能跑测试、不能递归委派;只能写 writePaths 里的文件。
+3. worker 交回 produced/blocked 回执后批次进入 ready,主工作区只读,
+   执行者用 **`mission_integrate`** 选择集成(accept: [] 则全部丢弃);
+   发布是 journal 幂等的,中断后重调可恢复。
+4. 集成后执行者自测再 `mission_submit`;**worker 的 produced 永远不等于 PASS**,判定仍走 CHECK。
+
+委派期间主区的写/提交全被拦住;`/mission workers cancel` 丢弃未结批次。
+worker 模型在 `missions/models.json` 的 `worker` 角色配置,超时等见下方配置项。
 
 ## 配置
 
@@ -527,6 +543,8 @@ mission 结束(done / halted)时按开工那一刻记下的现场还原,包括�
   "verifierIdleMs": 120000,
   "verifierCeilingMs": 900000,
   "scoutTimeoutMs": 180000,           // 单路 scout;扇出是并行的,这也是整轮上限
+  "workerTimeoutMs": 900000,          // 单个 worker 的总时长上限
+  "delegationEnabled": true,          // false 显式禁用 DO 委派(缺省开启)
   "contextWatermark": 0.5             // 超过即主动换脑
 }
 ```
@@ -539,7 +557,8 @@ mission 结束(done / halted)时按开工那一刻记下的现场还原,包括�
   "executor":  { "model": "…", "thinking": "medium" },
   "verifier":  { "model": "…", "thinking": "off" },
   "escalator": { "thinking": "high" },
-  "scout":     { "model": "…", "thinking": "low" }   // 并行侦查,指个便宜的小模型
+  "scout":     { "model": "…", "thinking": "low" },  // 并行侦查,指个便宜的小模型
+  "worker":    { "model": "…", "thinking": "medium" } // DO 委派实现,无 shell,候选需集成
 }
 ```
 

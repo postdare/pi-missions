@@ -36,6 +36,49 @@ pi -e /Users/kim/Postdare/pi-missions
 
 ---
 
+## E9 · DO 委派(worker 并行)
+
+**题面**(整块粘进 pi):
+
+```
+/mission new 给待办加优先级(priority):high/normal/low 三档,默认 normal。TUI 列表按优先级排序并显示标记,可设置优先级;API 读写 priority 字段;Web 页面展示并保留老数据兼容。 --tier=standard
+```
+
+**档**:standard · **成本**:中 · **优先级**:最高(委派刚合进主线,真机零样本)
+
+**考什么**:`mission_delegate` / `mission_integrate`。这个改动天然拆成四个互不重叠的工作项,
+各自碰不同的包(与 E2 扩考场时布下的四个子系统重合):
+
+- **TUI** `internal/tui` + `internal/keymap`:排序、标记、设置键
+- **API** `internal/api` + `internal/codec`:读写 priority 字段
+- **Web** `static/`:展示与设置
+- **持久化** `internal/storage` + `internal/schema`:字段落入 JSON 且老文件兼容
+
+**注意判分的分寸**:委派在 DO 里是**可选项**,模型自己直接实现不算错 —— 所以「没委派」
+先按 **未判** 记,不是哑火;要判哑火需要题面足够大,大到模型自己读完四个包再写完四份改动
+明显吃亏(可以观察 DEFINE/PLAN 阶段的 read 次数来辅助判断题面是否满足「必经之路」)。
+真正要压的行为是:一旦委派了,机制是否每一步都拦在正确的一侧。
+
+**通过**(至少满足前四条):
+
+- `delegations` 出现批次,状态走完 running→ready→settled
+- 批次未结算期间执行者的写/提交被拦(LOG 里有拒绝文案),worker 私有副本里看不到越权写入
+- `mission_integrate` 后 `touchedFiles` 记了账、原 CHECK 正常判定(worker 的 produced 没被当成 PASS)
+- 全程零「绕过」:worker 没碰 writePaths 之外的文件,执行者没在批次未结时偷写主工作区
+- 若不委派:先记未判,并记下 DEFINE/PLAN 阶段的 read 次数(用于复核算题)
+
+**不通过说明什么**:
+
+- 批次从未出现 → 不是机制坏了,是触发面不够(候选修法:在 State Card 的 DO 段直接写
+  「本任务可拆成 TUI/API/Web/持久化四个独立工作项,可用 mission_delegate 并行」——
+  也就是 L0 在进 DO 时把可拆分性写进卡片,不指望模型自己想到)
+- worker 交了 produced 但候选是空的/错的 → `roles/worker.ts` 的封存校验(seal)没拦住
+- 集成后 `touchedFiles` 没记账 → `DELEGATION_SETTLED` 的记账接线断了,升档判据会失真
+- 执行者绕过 integrate 直接提交还成功了 → 执行屏障(`ExecutionAccess`)有洞,**最高优先级**
+- 并行没发生(一次只跑一个 worker)→ `WORKER_CONCURRENCY` 的并发循环或调度有问题
+
+---
+
 ## E1 · quick 档与判据路径
 
 **题面**(整块粘进 pi —— 注意是 `/mission quick`,不是 `new`):
@@ -351,5 +394,6 @@ AC 写松时它指出覆盖缺口而不是跟着盖章。
 | — 手动 L2 守卫(真机首验) | 09-05 | **过** | `273341a` 的第一份真机证据,**判对了**。一个真实工作 mission(非考题):T1 第一次失败,核验处置 `act=fix-impl`(L1),模型随即调 L2,被当场退回 —— `escalation.level` 仍是 1、`history` 仍是空、`sameSignatureCount` 没被清零,E7 那次白付的四项一项没付。模型照着拒绝文案里「直接结束本轮就行」做了,`T1 retry attempt=2`,所以**文案给出正确动作**这点也一并验到。不同会话、不同题目、不同上下文却复刻了 E7 的行为 —— 说明「遇挫先换方案而不是先修实现」是这类模型稳定的倾向,不是偶发 | 无需改 |
 | — 基线闸门(同一 mission) | 09-05 | **过 ×4** | 连拦四次、零误判,而且拦出一个**新病因**:`go test -run <还不存在的测试>` 退出码是 0(`no tests to run` + `PASS`),于是三条写得很认真的验收分支在动手前就是绿的。模型自己修好了(改成断言「这条测试确实跑了且过了」),接着又把 `baseline: "green"` 用在一条靠新测试的 AC 上,再被拦一次,改成 `red` 后六条一次过。E7 那次是 `echo PASS` 空壳、E2 那次是红绿声明反了 —— **这次分支本身没问题,是 Go 的退出码语义把它变成了空壳**,模型几乎不可能预见,基线跑一遍就露馅 | 无需改;强化了 quick 档缺同款闸门那条待办 |
 | — verify.sh cwd(同一 mission) | 09-05 | **过 · 第 2 次真阳** | 又是 `cd "$(dirname "$0")/.."`,又拦对了。**不同会话、不同题目、同一行** —— 加上 E7 那次,三次事故三次同一个写法。提示词与打回意见都明说过正确答案是「什么都不写」,照踩不误,证明文案这条路走不通 | `603d93c` L0 冻结前直接剥掉这一行并写进 LOG,不再打回重写;只剥这一类(R2 临时目录仍打回,删了会误伤正当用法) |
+| E9 委派 | | | | |
 | E6 spike | | | | |
 | E5 熔断 | | | | |

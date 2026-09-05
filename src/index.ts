@@ -8,6 +8,7 @@
  * 判定逻辑全部在 src/core/(纯函数,有单测);这里只做翻译。
  */
 
+import { registerExecutionTools } from "./hooks/execution-tools.ts";
 import { Runtime } from "./runtime.ts";
 import { renderStateCard } from "./briefs.ts";
 import { registerMissionTools } from "./tools.ts";
@@ -76,7 +77,11 @@ export default function (pi: any) {
 
 	// 证据采集辅助 + 升档指标 + 编辑级反馈
 	pi.on("tool_result", async (event: any, ctx: any) => {
-		await runtime(ctx.cwd).onToolResult(event, ctx);
+		const r = runtime(ctx.cwd);
+		// 受控 execute 内已记过账的不重复记(那一步先于释放提交屏障发生);
+		// 没被认领的照旧走这里 —— 包装失效时记账要落回来,不能整条丢掉。
+		if (r.consumeAccounted(event.toolCallId)) return;
+		await r.onToolResult(event, ctx);
 	});
 
 	// 内层 tick —— 唯一安全的判定点
@@ -91,6 +96,7 @@ export default function (pi: any) {
 		if (r.active) r.refreshWidget(ctx);
 	});
 
+	registerExecutionTools(pi, getRuntime);
 	registerMissionTools(pi, getRuntime);
 	registerCommands(pi, getRuntime);
 }

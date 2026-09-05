@@ -49,6 +49,8 @@ pi-missions 是跑在 [pi](https://github.com/earendil-works/pi-coding-agent) �
 │  │  │  review.ts    计划打回的记账与硬拦                │  │   │
 │  │  │  spike.ts     探针任务的额度与结论判据          │  │   │
 │  │  │  scout.ts     PLAN 并行侦查的额度与结账判据     │  │   │
+│  │  │  delegation.ts 委派批次准入与结算判据           │  │   │
+│  │  │  delegation-state.ts 批次子状态 reducer          │  │   │
 │  │  │  breaker.ts   失败签名 + 熔断 + 升级判定       │  │   │
 │  │  │  verdict.ts   证据 → pass/fail/inconclusive    │  │   │
 │  │  │  baseline.ts  冻结时的基线红绿校验              │  │   │
@@ -57,7 +59,7 @@ pi-missions 是跑在 [pi](https://github.com/earendil-works/pi-coding-agent) �
 │  │                                                     │   │
 │  │  src/store/   仓库读写(计划/状态/日志/证据/路径)   │   │
 │  │  src/hooks/   闸门 + 编辑级增量反馈                  │   │
-│  │  src/roles/   角色模型映射 + 进程内 Verifier / Scout      │   │
+│  │  src/roles/   角色模型映射 + 进程内 Verifier / Scout / Worker│   │
 │  │  src/ui/      主面板 / 状态条 / 卡片 / 工具块渲染器  │   │
 │  └─────────────────────────────────────────────────────┘   │
 └────────────────────────────────────────────────────────────┘
@@ -992,11 +994,13 @@ quick 档不落盘、不走 `validatePlan()`,`acceptanceCriteria` 恒为空,
 补救办法只有一个 —— 只给 sub-agent 路由过 `gateCheck()` 的 custom tool,那等于把闸门
 实现第二遍,两份 I2 要永远同步,正是 CLAUDE.md 硬约束第 5 条禁的那类"方便入口"。
 
-**判据因此是一条,而不是"支不支持 sub-agent":能写工作区的 sub-agent 一律不做;
+**判据因此是一条,而不是"支不支持 sub-agent":能写主工作区的 sub-agent 一律不做;
 只读、且结论经结构化工具回到 L0 的 sub-agent 安全** —— 它退化成一次函数调用,
 判定权仍在 `judge()`。现行 Verifier(4.7)正是按这个模子做的,新的也必须按它做。
 
 按这个模子做的第二个实例是 **scout**(4.7.2):PLAN 相位内并行扇出的只读侦查。
+第三个是 **DO 委派 worker**(4.7.3):它能写,但只能写**私有副本**的精确 writePaths,
+产物经 `mission_integrate` 受控发布,三条保证不受影响。
 它踩在同一条判据上,三处都可以逐条对照:
 
 | | Verifier | scout |
@@ -1007,6 +1011,37 @@ quick 档不落盘、不走 `validatePlan()`,`acceptanceCriteria` 恒为空,
 
 "没有 bash"这条不能松:能跑任意命令就能写文件,而上面那张表里的三条保证会同时失效。
 `test/scout.test.ts` 与 `test/verifier.test.ts` 各有一个用例把白名单钉死。
+
+### 4.7.3 DO 委派 worker(任务内协作,standard/complex)
+
+执行者在 DO 相位可以用 `mission_delegate` 把可独立拆分的工作项交给并行 worker
+(最多 4 项、并发 2、每 attempt 累计 6 项),也可以完全不委派自己实现。
+worker 是 SDK `AgentSession`,资源加载器为空、无 bash、无递归委派;它的工具注册表
+只含 read/grep/find/ls + 受控 edit/write + `mission_worker_result` —— 其中 edit/write
+用 SDK 的 `operations` 插槽换成自带实现,execute 时重查路径授权
+(`confinedPath` + 精确 writePaths),SDK 端的路径缓存照常工作,但写盘永远走我们的检查。
+
+生命周期(判定全在 core/委托存储层):
+
+| 阶段 | 工具/事件 | 判据落点 |
+|---|---|---|
+| 委派 | `mission_delegate` → `validateDelegation()`(额度/AC 归属/路径重叠)→ `DelegationStore.prepare()` 捕获基准 manifest → `DELEGATION_STARTED` | `core/delegation.ts` |
+| 实现 | worker 在 `missions/state/<id>/delegations/<batch>/<item>/` 私有副本修改 | `roles/worker.ts` |
+| 封存 | worker 调 `mission_worker_result`(produced/blocked)→ `store.seal()` 校验基准未漂移、候选未被篡改 | `store/delegation.ts` |
+| 集成 | 执行者用 `mission_integrate` 选择接受项(accept: [] 丢弃)→ `store.publish()` 按 journal 幂等发布,冲突停机等人 | `core/delegation-state.ts` |
+
+三条宿主保证在此设计下的落点:
+
+- **I2** —— 委派期间主工作区只读:Runtime 把 edit/write/bash/submit 与委派/集成放进同一
+  `ExecutionAccess` 串行队列,execute 时重查 `gateCheck()`;批次未结算时非只读工具
+  一律拒(而不仅靠 `setActiveTools` 隐藏)。worker 副本在 `missions/state/` 下,
+  冻结件闸门对它不适用,因为它不写主工作区。
+- **I7** —— 发布时由 `DELEGATION_SETTLED` 原子记账 `touchedFiles` / `touchedPublicApi`,
+  不依赖宿主 `tool_result` 钩子(worker 的工具调用本来就不经过它)。
+- **I3** —— worker 的 produced **不是** PASS:集成后仍由执行者提交、原 CHECK 判定。
+
+恢复:running 批次在宿主中断后不自动续跑(worker 会话是内存态),回到 ready/integrating
+的批次由 `DelegationRunner.recover()` 按 journal 重放;`/mission workers cancel` 丢弃未结批次。
 
 scout 的并行**不是**下面说的任务级并行:它不写工作区,所以不存在归因问题 ——
 N 路各读各的,结论按问题 id 回收,谁也改不了谁看到的东西。
