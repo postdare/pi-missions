@@ -37,8 +37,13 @@ export interface CheckVerifierProgress {
 	message?: string;
 	/** Agent 当前动作,例如正在读取/搜索哪个目标 */
 	activity?: string;
-	/** 最近的 Agent 动作,完整轨迹随 evidence 归档 */
+	/** 最近的 Agent 动作。看板收起态那一行用它;完整会话去 sessionFile */
 	trace?: string[];
+	/**
+	 * 这次核验的会话 jsonl(`missions/sessions/<missionId>/*.jsonl`),
+	 * 格式与主会话一致。看板上 ↵ 就是回放它。
+	 */
+	sessionFile?: string;
 	turns?: number;
 	toolCalls?: number;
 	inputTokens?: number;

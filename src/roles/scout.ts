@@ -27,9 +27,9 @@ import {
 	defineTool,
 	type AgentSessionEvent,
 	type ResourceLoader,
-	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionRecord } from "./session-store.ts";
 import { Type } from "typebox";
 import {
 	interpretFinding,
@@ -73,6 +73,12 @@ export interface ScoutOptions {
 	/** mission 目标,给子 agent 一点上下文 —— 但它只回答自己那一个问题 */
 	goal: string;
 	questions: ScoutQuestion[];
+	/**
+	 * 会话 jsonl 的落盘目录(`missions/sessions/<missionId>/`)。
+	 * 每一路自己一个文件,所以 4 路扇出能逐路回放 —— 那正是最需要看的场合。
+	 * 不给就走内存态。
+	 */
+	sessionDir?: string;
 	/** 进度回调。usage 不进 ScoutFanoutProgress —— 那是账,不是进度 */
 	onProgress?: (p: ScoutFanoutProgress) => void;
 }
@@ -91,6 +97,8 @@ interface AgentSessionLike {
 	prompt(text: string): Promise<void>;
 	abort(): Promise<void>;
 	dispose(): void;
+	/** 落盘时是这一路会话 jsonl 的路径。测试替身不给 */
+	sessionFile?: string;
 }
 
 interface CreateScoutSessionInput {
@@ -148,6 +156,7 @@ const createSdkScoutSession: CreateScoutSession = async ({ options, systemPrompt
 		compaction: { enabled: false },
 		retry: { enabled: true, maxRetries: 1 },
 	});
+	const record = createAgentSessionRecord(options.cwd, options.sessionDir);
 	const { session } = await createAgentSession({
 		cwd: options.cwd,
 		model: options.model,
@@ -155,10 +164,16 @@ const createSdkScoutSession: CreateScoutSession = async ({ options, systemPrompt
 		tools: [...SCOUT_TOOLS],
 		customTools: [findingTool],
 		resourceLoader: emptyResourceLoader(systemPrompt),
-		sessionManager: SessionManager.inMemory(options.cwd),
+		sessionManager: record.manager,
 		settingsManager,
 	});
-	return session;
+	return {
+		subscribe: (listener) => session.subscribe(listener as never),
+		prompt: (text) => session.prompt(text),
+		abort: () => session.abort(),
+		dispose: () => session.dispose(),
+		sessionFile: record.file,
+	};
 };
 
 export function scoutSystemPrompt(): string {
@@ -204,6 +219,7 @@ export async function runScouts(
 ): Promise<ScoutFanoutResult> {
 	const total = opts.questions.length;
 	const activity: Record<string, string> = {};
+	const sessionFiles: Record<string, string> = {};
 	const usage: ScoutUsage = { ...ZERO_USAGE };
 	const running = new Set(opts.questions.map((q) => q.id));
 	let done = 0;
@@ -215,6 +231,7 @@ export async function runScouts(
 			// 按提问顺序过滤,不用 [...running] —— Set 的顺序是插入序,
 			// 一旦将来改成动态增删就会和界面上的排列错位
 			running: opts.questions.map((q) => q.id).filter((id) => running.has(id)),
+			sessionFiles: { ...sessionFiles },
 		});
 
 	for (const q of opts.questions) activity[q.id] = "排队中";
@@ -222,8 +239,9 @@ export async function runScouts(
 
 	const results = await Promise.all(
 		opts.questions.map(async (q) => {
-			const r = await runScoutOnce(opts, q, createSession, (act) => {
+			const r = await runScoutOnce(opts, q, createSession, (act, file) => {
 				activity[q.id] = act;
+				if (file) sessionFiles[q.id] = file;
 				report();
 			}, usage);
 			done += 1;
@@ -243,7 +261,7 @@ async function runScoutOnce(
 	opts: ScoutOptions,
 	q: ScoutQuestion,
 	createSession: CreateScoutSession,
-	emit: (activity: string) => void,
+	emit: (activity: string, sessionFile?: string) => void,
 	usage: ScoutUsage,
 ): Promise<{ finding: ScoutFinding; failure?: string }> {
 	let submitted: unknown = null;
@@ -273,11 +291,14 @@ async function runScoutOnce(
 				emit("提交结论");
 			},
 		});
-		unsubscribe = session.subscribe((event) => updateProgress(event, usage, emit));
+		// 会话建好之后才知道落盘路径,补报一次 —— 这一下让弹框入口在
+		// **这一路刚开始跑**的时候就可用,而不是等它结束。
+		const file = session.sessionFile;
+		emit("查证中", file);
+		unsubscribe = session.subscribe((event) => updateProgress(event, usage, (a) => emit(a, file)));
 		if (timedOut || opts.signal?.aborted) {
 			await abort();
 		} else {
-			emit("查证中");
 			await session.prompt(renderScoutBrief(opts.goal, q));
 		}
 	} catch (error) {

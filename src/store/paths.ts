@@ -13,6 +13,8 @@ export interface RepoLayout {
 	state: string;
 	/** 探针结论:missions/spikes/<missionId>/<taskId>.md */
 	spikes: string;
+	/** 子 agent 会话回放:missions/sessions/<missionId>/*.jsonl(见 agentSessionDir) */
+	sessions: string;
 	phases: string;
 }
 
@@ -35,6 +37,7 @@ export function layout(cwd: string, dirName: string): RepoLayout {
 		root,
 		state: path.join(root, "state"),
 		spikes: path.join(root, "spikes"),
+		sessions: path.join(root, "sessions"),
 		phases: path.join(root, "phases"),
 	};
 }
@@ -68,6 +71,21 @@ export function spikeReport(l: RepoLayout, missionId: string, taskId: string): s
 	return path.join(l.spikes, missionId, `${taskId}.md`);
 }
 
+
+/**
+ * 子 agent(verifier / scout / worker)的会话落盘目录。
+ *
+ * **刻意不放 `state/` 底下。** `gate.ts` 对 `missions/state/` 有一道无条件写保护
+ * (冻结件与账本只能由 L0 Repository 写),而子 agent 的会话是由 pi 的
+ * `SessionManager` 直接 append 的 —— 放进去就得给那道锁开个口子,
+ * 那等于为了看日志在冻结件保护上凿洞(CLAUDE.md 硬约束第 5 条)。
+ *
+ * 格式与主会话完全一致(pi 的 `AgentSession` 内部 `appendMessage`),
+ * 所以 `SessionManager.open()` 读得回来,UI 用 pi 自己的消息/工具块组件就能回放。
+ */
+export function agentSessionDir(l: RepoLayout, missionId: string): string {
+	return path.join(l.sessions, missionId);
+}
 
 export function modelsJson(l: RepoLayout): string {
 	return path.join(l.root, "models.json");

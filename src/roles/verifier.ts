@@ -12,9 +12,9 @@ import {
 	defineTool,
 	type AgentSessionEvent,
 	type ResourceLoader,
-	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionRecord } from "./session-store.ts";
 import { Type } from "typebox";
 import type { Evidence, FailureCategory } from "../core/types.ts";
 import { budgetReason, checkVerifierBudget, type VerifierBudget } from "../core/verifier-budget.ts";
@@ -83,18 +83,24 @@ export interface VerifierOptions {
 	/** 静默/总时长两条预算,判定在 core/verifier-budget.ts */
 	budget: VerifierBudget;
 	signal?: AbortSignal;
+	/**
+	 * 会话 jsonl 的落盘目录(`missions/sessions/<missionId>/`)。
+	 * 不给就走内存态 —— 单测与替身 pi 走这条,不会往临时仓库里撒文件。
+	 */
+	sessionDir?: string;
 	onProgress?: (progress: VerifierProgress) => void;
 	onControl?: (control: VerifierControl | null) => void;
 }
 
 export type VerifierRunResult =
-	| { status: "completed"; evidences: Evidence[]; usage: VerifierUsage; trace: string[] }
+	| { status: "completed"; evidences: Evidence[]; usage: VerifierUsage; trace: string[]; sessionFile?: string }
 	| {
 			status: "timeout" | "failed";
 			evidences: null;
 			message: string;
 			usage: VerifierUsage;
 			trace: string[];
+			sessionFile?: string;
 			/**
 			 * provider/网关直接把这一轮打回来了(HTTP 4xx/5xx),模型根本没开口。
 			 * 与"模型跑完了但没调 mission_verdict"是两码事:前者是配置或服务问题,
@@ -116,6 +122,8 @@ export interface VerifierUsage {
 export interface VerifierProgress extends VerifierUsage {
 	activity: string;
 	trace: string[];
+	/** 会话 jsonl 路径。UI 靠它回放这次核验的完整会话流 */
+	sessionFile?: string;
 }
 
 export interface VerifierControl {
@@ -129,6 +137,8 @@ interface AgentSessionLike {
 	steer(text: string): Promise<void>;
 	abort(): Promise<void>;
 	dispose(): void;
+	/** 落盘时是会话 jsonl 的路径。测试替身不给,于是 UI 那边自然没有回放入口 */
+	sessionFile?: string;
 }
 
 interface CreateVerifierSessionInput {
@@ -205,6 +215,7 @@ const createSdkVerifierSession: CreateVerifierSession = async ({ options, system
 		compaction: { enabled: false },
 		retry: { enabled: true, maxRetries: 1 },
 	});
+	const record = createAgentSessionRecord(options.cwd, options.sessionDir);
 	const { session } = await createAgentSession({
 		cwd: options.cwd,
 		model: options.model,
@@ -212,10 +223,19 @@ const createSdkVerifierSession: CreateVerifierSession = async ({ options, system
 		tools: [...VERIFIER_TOOLS],
 		customTools: [verdictTool],
 		resourceLoader: emptyResourceLoader(systemPrompt),
-		sessionManager: SessionManager.inMemory(options.cwd),
+		sessionManager: record.manager,
 		settingsManager,
 	});
-	return session;
+	// 转发而不是 Object.assign 到 pi 的会话实例上 —— 那是别人的对象,
+	// 往上挂字段是在给未来的版本升级埋雷。
+	return {
+		subscribe: (listener) => session.subscribe(listener as never),
+		prompt: (text) => session.prompt(text),
+		steer: (text) => session.steer(text),
+		abort: () => session.abort(),
+		dispose: () => session.dispose(),
+		sessionFile: record.file,
+	};
 };
 
 /**
@@ -301,15 +321,20 @@ async function runVerifierOnce(
 	let providerError: string | undefined;
 	const usage: VerifierUsage = { ...ZERO_USAGE };
 	const trace: string[] = [];
+	/** 会话落盘路径。createSession 之后才知道,之前的 emit 自然没有 */
+	let sessionFile: string | undefined;
 	const emit = (activity: string) => {
 		if (trace[trace.length - 1] !== activity) {
 			trace.push(activity);
-			if (trace.length > 30) trace.shift();
+			// trace 现在只服务看板收起态那一行与 LOG 摘要,完整会话在 sessionFile 里。
+			// 上限从 30 抬到 200:24–40 次调用的核验以前会把开头挤掉,而"它最早
+			// 去看了什么"恰恰是判读时最想要的。真正的全量回放不靠它。
+			if (trace.length > 200) trace.shift();
 		}
 		// 有动静就把静默计时归零。这一行是整套机制的支点:干活的核验
 		// 每次工具调用都会走到这里,于是永远不会被静默判定掐掉。
 		lastActivityAt = Date.now();
-		opts.onProgress?.({ ...usage, activity, trace: [...trace] });
+		opts.onProgress?.({ ...usage, activity, trace: [...trace], sessionFile });
 	};
 	const abort = async () => {
 		if (session) await session.abort();
@@ -348,6 +373,7 @@ async function runVerifierOnce(
 				emit("提交结构化核验结论");
 			},
 		});
+		sessionFile = session.sessionFile;
 		opts.onControl?.({
 			steer: async (message) => {
 				emit(`人工 steer: ${message.replace(/\s+/g, " ").slice(0, 100)}`);
@@ -376,6 +402,7 @@ async function runVerifierOnce(
 			message: error instanceof Error ? error.message : String(error),
 			usage,
 			trace,
+			sessionFile,
 			providerError,
 		};
 	} finally {
@@ -393,6 +420,7 @@ async function runVerifierOnce(
 			message: timedOutReason ?? "被中止",
 			usage,
 			trace,
+			sessionFile,
 			providerError,
 		};
 	}
@@ -409,6 +437,7 @@ async function runVerifierOnce(
 			})),
 			usage,
 			trace,
+			sessionFile,
 		};
 	} catch (error) {
 		// provider 报错时,"未提交 verdict" 只是它的**后果**,不是原因。
@@ -421,6 +450,7 @@ async function runVerifierOnce(
 			message: providerError ? `${providerError}(因此 ${fallback})` : fallback,
 			usage,
 			trace,
+			sessionFile,
 			providerError,
 		};
 	}

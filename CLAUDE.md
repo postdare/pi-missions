@@ -49,6 +49,10 @@ node --experimental-strip-types scripts/preview-human-review.ts reason
 # mission_scout 的工具块 + 常驻卡扇出行:call / running / done / expanded / widget
 COLUMNS=56 node --experimental-strip-types scripts/preview-scout.ts all
 
+# 子 agent 会话回放(看板上按 ↵ 的那一页)。不给文件就自动挑最近一次的
+# —— 这一页用 pi 自己的组件,快照测不了,这个脚本就是它的防线
+COLUMNS=76 node --experimental-strip-types scripts/preview-session-replay.ts [session.jsonl] [块序号]
+
 # 样式快照:观感变了(标签/间距/缩进)就红;确认是想要的改动后重新冻结
 UPDATE_SNAPSHOTS=1 node --test test/plan-review.snapshot.test.ts
 ```
@@ -85,10 +89,11 @@ src/phase-prompts.ts  相位提示词的选取(按判定装置分流:standard �
 src/core/       纯函数,唯一裁判(machine/breaker/verdict/baseline/tier/define/spike/scout/coverage/review/replan)
 src/store/      v2 Repository、generation 投影、log/evidence/git/scaffold
 src/roles/      models.json 角色模型 + 进程内 Verifier / Scout AgentSession(都是只读,见下)
+                session-store:子 agent 会话落 missions/sessions/(格式同主会话,供 ↵ 回放)
 src/hooks/      tool_call 闸门 + 编辑级增量反馈
 src/ui/         chrome(圆角盒框架)/ panel(/missions)/ plan-review(冻结前评审)/ ask-review(DEFINE 问答)/
                 widget-keys(输入框下方那几行的焦点链)/ board(子 agent 执行看板)/
-                scout-view(mission_scout 的工具块)/
+                session-view(子 agent 会话回放,看板 ↵)/ scout-view(mission_scout 的工具块)/
                 human-review(quick 人工终审)/ status-view / dashboard / models-page
 templates/      scaffold 铺进目标仓库的相位提示词 + missions/README —— 每次 /mission new 按此重铺
 skills/         随包分发的 pi skill(入场导览:该不该开 mission、选哪档)
@@ -141,7 +146,15 @@ skills/         随包分发的 pi skill(入场导览:该不该开 mission、选
   三条守卫一条都不能少:没有活跃 mission / 有 custom UI 盖着 / 输入框有字,都得放行;
   焦点还在输入框时**只截 ↓**,↑ 是 pi 的历史回溯。
 
-**UI 全部是纯函数**:`renderPanel()`(panel.ts)与 `renderStatus()`(status-view.ts)
+**唯一的例外是 `ui/session-view.ts`(子 agent 会话回放)。** 它直接用 pi 的
+`AssistantMessageComponent` / `ToolExecutionComponent` —— 用户要的就是「和主 agent
+一样的会话流」,自己照着画的话第三次 pi 升级就不一样了,而"不一样"没有测试能发现。
+代价是这一页进不了快照与宽度不变式,所以判定那一半被抽到 `core/session-replay.ts`
+(哪些条目出现、工具调用与结果怎么配对)并有单测,防线换成 `scripts/preview-session-replay.ts`。
+另外那些组件读的是 pi 的**全局主题单例**:在 pi 里已初始化(所以自动跟随用户主题),
+离线预览必须先 `initTheme()`,否则第一块 markdown 就抛。
+
+**其余 UI 全部是纯函数**:`renderPanel()`(panel.ts)与 `renderStatus()`(status-view.ts)
 接一个描述当前视图的对象、返回行数组;`ctx.ui.custom` 的壳只负责持有状态和转发按键。
 更细的积木在 `chrome.ts`(盒/高亮行/页签/进度条/提示条),内容行在 `dashboard.ts`、
 `models-page.ts`。新增 UI 按这个形状写 —— 能单测,也能离线预览。

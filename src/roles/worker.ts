@@ -2,11 +2,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
-	createAgentSession, createExtensionRuntime, SessionManager, SettingsManager,
+	createAgentSession, createExtensionRuntime, SettingsManager,
 	createReadToolDefinition, createEditToolDefinition, createWriteToolDefinition,
 	createGrepToolDefinition, createFindToolDefinition, createLsToolDefinition,
 	defineTool, type ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionRecord } from "./session-store.ts";
 import { Type } from "typebox";
 import { confinedPath } from "../store/delegation.ts";
 import { delegationPathError, type WorkItem, type WorkerReceipt } from "../core/delegation.ts";
@@ -27,13 +28,15 @@ export interface WorkerOptions {
 	thinking: string;
 	timeoutMs: number;
 	signal?: AbortSignal;
+	/** 会话 jsonl 的落盘目录。不给就走内存态(单测与替身走这条) */
+	sessionDir?: string;
 	onProgress?: (activity: string) => void;
 }
 export type WorkerFactory = (options: WorkerOptions, tools: any[], loader: ResourceLoader) => Promise<WorkerSession>;
 const sdkFactory: WorkerFactory = async (o, tools, resourceLoader) => (await createAgentSession({
 	cwd: o.cwd, model: o.model, thinkingLevel: o.thinking as never,
 	tools: [...WORKER_TOOLS], customTools: tools, resourceLoader,
-	sessionManager: SessionManager.inMemory(o.cwd),
+	sessionManager: createAgentSessionRecord(o.cwd, o.sessionDir).manager,
 	settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: true, maxRetries: 1 } }),
 })).session;
 

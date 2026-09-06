@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { DELEGATION_RUNNING, integrationError, openBatch, validateDelegation, WORKER_CONCURRENCY, type DelegationBatch, type WorkItem, type WorkerReceipt } from "./core/delegation.ts";
 import { DelegationStore } from "./store/delegation.ts";
 import { findTask } from "./store/mission.ts";
-import { statePaths } from "./store/paths.ts";
+import { agentSessionDir, statePaths } from "./store/paths.ts";
 import { matchGlob } from "./store/config.ts";
 import { runWorker, type WorkerFactory } from "./roles/worker.ts";
 import type { Runtime } from "./runtime.ts";
@@ -64,6 +64,7 @@ export class DelegationRunner {
 						const item = items[index];
 						const receipt = await runWorker({
 							cwd: store.workspace(b.id, item.id), missionsDir: rt.config.missionsDir, item, model,
+							sessionDir: agentSessionDir(rt.layout, a.state.missionId),
 							thinking: cfg?.thinking ?? "medium", timeoutMs: rt.config.workerTimeoutMs ?? 900000, signal: control.signal,
 							brief: [`目标：${a.plan.goal}`, `当前任务：${task?.title}`, `工作项：${item.task}`, `只许写：${item.writePaths.join(", ")}`, `冻结 AC：${JSON.stringify(a.plan.acceptanceCriteria.filter((ac) => item.acIds.includes(ac.id)))}`, `副本里没有的文件（二进制/链接/受保护路径，需要它们就交 blocked）：${store.omitted(b).slice(0, 30).join(", ") || "无"}`, "需要更多权限或产品决策时交 blocked；不要运行测试或声称验收通过。"].join("\n"),
 							onProgress: (activity) => { if (current()) progress?.(`${item.id} · ${activity}`); },

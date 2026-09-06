@@ -2,7 +2,7 @@
 
 本仓库使用 pi-missions 双层循环工作流引擎。规则(Agent-first):
 
-1. **状态是仓库里的文件,不是会话里的对话。** `missions/state/<id>/SNAPSHOT.json` 是唯一机器真相源,`generations/<n>/` 保存不可变的计划与验证脚本。不要凭记忆汇报进度,读 State Card。
+1. **状态是仓库里的文件,不是会话里的对话。** `missions/state/<id>/SNAPSHOT.json` 是唯一机器真相源,`generations/<n>/` 保存不可变的计划与验证脚本。不要凭记忆汇报进度,读 State Card。`missions/sessions/<id>/` 是子 agent(核验/侦查/worker)的会话记录,格式与主会话一致,看板上按 ↵ 回放 —— 那是证据,不是状态,体积大且含文件全文,按需 gitignore。
 2. **先定义问题,再谈方案。** standard/complex 档从 DEFINE 相位开始:读代码、必要时提问(每轮最多 3 个,每个问题必须带推荐答案;standard 2 轮、complex 3 轮,且每轮都要有决策落定),用 `mission_define` 交出目标、**完成条件清单**与边界,然后才进 PLAN。完成条件必须被 AC 逐条覆盖,漏一条计划就冻结不了。
 3. **验收标准(AC)在 Plan 阶段冻结,执行期只读。** 当前 generation 的 MISSION.md 和 verify.sh 不可修改;确需修改走 L3 升级(人工确认,回到 DEFINE 重新定义问题);改动建议以 `mission-escalate(L3):` 前缀单独提交 —— 这是**约定**,没有代码在检查它,但它让审计链一眼看得出哪次改动动了冻结件。冻结前系统会跑一遍基线:每条 AC 的分支此刻必须是红的(回归项显式声明 `baseline: "green"`)。
 4. **你永远不能自己宣布"做完了"。** 完成当前任务后调用 `mission_submit`,由系统依据当前 generation 的 verify.sh 与独立验证者判定。

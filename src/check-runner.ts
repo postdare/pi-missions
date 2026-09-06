@@ -20,7 +20,7 @@ import type { Evidence } from "./core/types.ts";
 import { judge } from "./core/verdict.ts";
 import { reportIsSubstantive } from "./core/spike.ts";
 import { findMilestoneOf, findTask, isLastTaskOfMilestone } from "./store/mission.ts";
-import { statePaths } from "./store/paths.ts";
+import { agentSessionDir, statePaths } from "./store/paths.ts";
 import { appendLog } from "./store/log.ts";
 import { saveEvidence } from "./store/evidence.ts";
 import { saveCheckState, type CheckState } from "./store/check.ts";
@@ -222,6 +222,7 @@ export class CheckRunner {
 						startedAt,
 						activity: progress.activity,
 						trace: progress.trace,
+						sessionFile: progress.sessionFile,
 						turns: progress.turns,
 						toolCalls: progress.toolCalls,
 						inputTokens: progress.input,
@@ -243,6 +244,7 @@ export class CheckRunner {
 				thinkingLevel: verifierConfig?.thinking ?? DEFAULT_THINKING.verifier,
 				budget,
 				subject,
+				sessionDir: agentSessionDir(rt.layout, a.state.missionId),
 				onProgress: updateVerifierProgress,
 				onControl: (control) => {
 					if (control) {
@@ -289,6 +291,7 @@ export class CheckRunner {
 						durationMs,
 						activity: "核验完成",
 						trace: verifierResult.trace,
+						sessionFile: verifierResult.sessionFile,
 						inputTokens: vu.input,
 						outputTokens: vu.output,
 						cacheReadTokens: vu.cacheRead,
@@ -318,6 +321,7 @@ export class CheckRunner {
 					durationMs,
 					activity: verifierResult.status === "timeout" ? "核验超时" : "核验不可用",
 					trace: verifierResult.trace,
+					sessionFile: verifierResult.sessionFile,
 					inputTokens: vu.input,
 					outputTokens: vu.output,
 					cacheReadTokens: vu.cacheRead,

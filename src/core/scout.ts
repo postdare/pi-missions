@@ -126,6 +126,14 @@ export interface ScoutFanoutProgress {
 	 * 等于把渲染层钉死在执行层的措辞上,改一个字就漏判(而漏判是静默的)。
 	 */
 	running: string[];
+	/**
+	 * 每一路的会话 jsonl 路径,按问题 id。只有落盘的会话才有条目。
+	 *
+	 * UI 靠它把「选中 S3 按 ↵」变成「回放 S3 那一路的完整会话流」——
+	 * 4 路扇出时人真正想问的是「S3 到底看了什么才敢这么说」,
+	 * 而那在一行 activity 里永远答不出来。
+	 */
+	sessionFiles?: Record<string, string>;
 }
 
 /** widget 要渲染扇出进度所需的全部东西。startedAt 用来算已耗时 */

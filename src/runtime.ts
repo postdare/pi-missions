@@ -33,7 +33,7 @@ import {
 	validatePlan,
 } from "./store/mission.ts";
 import { loadConfig, matchGlob, type MissionsConfig } from "./store/config.ts";
-import { layout, modelsJson, spikeReport, statePaths, type RepoLayout } from "./store/paths.ts";
+import { agentSessionDir, layout, modelsJson, spikeReport, statePaths, type RepoLayout } from "./store/paths.ts";
 import { ensureScaffold } from "./store/scaffold.ts";
 import { appendLog } from "./store/log.ts";
 import { computeGitTreeFingerprint, ensureInfoExclude, isGitRepo } from "./store/git.ts";
@@ -42,6 +42,8 @@ import { renderWidgetCard } from "./ui/dashboard.ts";
 import { boardActive, boardTrace, renderBoard } from "./ui/board.ts";
 import { WIDGET_NAV_IDLE, classifyWidgetKey, decideWidgetNav, type WidgetNavState } from "./ui/widget-keys.ts";
 import { openBoardDetail } from "./ui/board-detail.ts";
+import { openSessionReplay } from "./ui/session-view.ts";
+import { replaySources } from "./ui/board.ts";
 import { customUiOpen, onCustomUiClosed, wrapUiForBoard } from "./ui/custom-depth.ts";
 import type { LiveScoutState } from "./core/scout.ts";
 import {
@@ -1195,6 +1197,7 @@ export class Runtime {
 				model: configured ?? ctx.model,
 				thinkingLevel: cfg?.thinking ?? DEFAULT_THINKING.scout,
 				timeoutMs: this.config.scoutTimeoutMs ?? 180_000,
+				sessionDir: agentSessionDir(this.layout, a.state.missionId),
 				goal: a.plan.goal,
 				questions: verdict.questions,
 				onProgress: (p) => {
@@ -1927,8 +1930,18 @@ export class Runtime {
 			// 判定不进 widget-keys.ts:那个纯函数只在按键时被调用,看不见这一刻。
 			if (decided.openStatus) this.afterOverlay(uiCtx, this.openStatus?.(uiCtx));
 			if (decided.openDetail) {
-				const line = boardTrace(view)[decided.state.selected] ?? "";
-				this.afterOverlay(uiCtx, openBoardDetail(uiCtx, line));
+				// ↵ 打开的是**子 agent 的会话回放**(和主 agent 一样的会话流),
+				// 不再是那一行 activity 的折行 —— 后者答不出「它凭什么这么说」。
+				// 会话没落盘(内存态、旧 mission)时回落到原来的动作详情,
+				// 免得一个键在某些场合什么都不做。
+				const sources = replaySources(view);
+				if (sources.length > 0) {
+					const at = sources.findIndex((s) => s.laneIndex === decided.state.selected);
+					this.afterOverlay(uiCtx, openSessionReplay(uiCtx, sources, this.cwd, at < 0 ? 0 : at));
+				} else {
+					const line = boardTrace(view)[decided.state.selected] ?? "";
+					this.afterOverlay(uiCtx, openBoardDetail(uiCtx, line));
+				}
 			}
 			this.refreshWidget(uiCtx);
 			return { consume: true };

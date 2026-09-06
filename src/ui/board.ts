@@ -7,6 +7,10 @@
  * 一行状态词。真机原话:「我现在完全看不到独立核验的进展」。轨迹数据一直都在
  * (`CheckState.verifier.trace`),只是没有出口。
  *
+ * 这块看板给的是**它还活着、在动什么**;要看「它凭什么这么说」得按 ↵ ——
+ * 那会打开子 agent 的会话回放(`ui/session-view.ts`),和主 agent 一样的会话流。
+ * 后一条是第二轮真机反馈换来的:只弹那一行 activity 的折行「太简陋」。
+ *
  * # 两条硬约束,决定了它长这样
  *
  * 1. **widget 有 10 行硬上限**(pi 的 `MAX_WIDGET_LINES`,超出会被截断成
@@ -87,7 +91,8 @@ export function boardActive(v: Pick<BoardView, "check" | "scout">): boolean {
 export function boardTrace(v: Pick<BoardView, "check" | "scout">): string[] {
 	if (v.scout && v.scout.progress.total > 0) {
 		const p = v.scout.progress;
-		// scout 没有逐路 trace(它不落盘),能给的是每一路此刻在干什么
+		// 这一行给的是每一路此刻在干什么 —— 常驻卡上放得下的就这么多。
+		// 逐路的完整会话在 progress.sessionFiles 里,按 ↵ 走 replaySources()。
 		return Object.entries(p.activity).map(([id, act]) => `${id} ${act}`);
 	}
 	return v.check?.verifier?.trace ?? [];
@@ -96,6 +101,29 @@ export function boardTrace(v: Pick<BoardView, "check" | "scout">): string[] {
 /** 这块看板此刻在讲谁 */
 function boardTitle(v: Pick<BoardView, "check" | "scout">): string {
 	return v.scout && v.scout.progress.total > 0 ? "侦查扇出" : "独立核验";
+}
+
+/**
+ * 当前看板背后有哪些**可回放的会话**。
+ *
+ * scout 扇出时一路一个文件,`laneIndex` 对齐 `boardTrace()` 的行序 ——
+ * 于是「在 S3 那行按 ↵」直接落在 S3 的会话上,而不是从第一路开始翻。
+ * verifier 只有一条。没落盘的(内存态会话、旧 mission)不出现在这里,
+ * 调用方据此回落到动作详情。
+ */
+export function replaySources(
+	v: Pick<BoardView, "check" | "scout">,
+): { label: string; file: string; laneIndex: number }[] {
+	if (v.scout && v.scout.progress.total > 0) {
+		const files = v.scout.progress.sessionFiles ?? {};
+		return Object.keys(v.scout.progress.activity)
+			.map((id, laneIndex) => ({ label: id, file: files[id] ?? "", laneIndex }))
+			.filter((s) => s.file);
+	}
+	const ver = v.check?.verifier;
+	if (!ver?.sessionFile) return [];
+	const label = v.check ? `独立核验 ${v.check.taskId} a=${v.check.attempt}` : "独立核验";
+	return [{ label, file: ver.sessionFile, laneIndex: 0 }];
 }
 
 /** 跑了多久。scout 从扇出起算,verifier 优先用已结算的 durationMs */
@@ -171,8 +199,8 @@ export function renderBoard(v: BoardView, t: LineTheme): string[] {
 	const pos = trace.length > BOARD_BODY_LINES ? `${win.start + 1}-${win.end}/${trace.length}` : `${trace.length} 条`;
 	const hints =
 		v.scout && v.scout.progress.total > 0
-			? ["↑↓ 选 · ↵ 详情", "↑↓ · ↵"]
-			: ["↑↓ 选 · ↵ 详情 · esc 收起", "↑↓ · ↵ · esc"];
+			? ["↑↓ 选 · ↵ 看会话", "↑↓ · ↵"]
+			: ["↑↓ 选 · ↵ 看会话 · esc 收起", "↑↓ · ↵ · esc"];
 	return [
 		fit(t, head, hints, v.width),
 		...win.lines,
