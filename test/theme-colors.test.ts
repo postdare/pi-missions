@@ -22,6 +22,7 @@ import { renderHumanReview } from "../src/ui/human-review.ts";
 import { renderScoutCall, renderScoutResult } from "../src/ui/scout-view.ts";
 import { renderBoard } from "../src/ui/board.ts";
 import { renderBoardDetail } from "../src/ui/board-detail.ts";
+import { renderBoardOverlay } from "../src/ui/board-overlay.ts";
 import type { ScoutFinding } from "../src/core/scout.ts";
 
 /** docs/themes.md 的前景色名(仅列本项目可能用到的部分) */
@@ -427,6 +428,31 @@ test("子 agent 看板的所有形态都不会用到不存在的颜色名", () =
 				`scout expanded=${expanded} width=${width}`,
 			);
 		}
+	}
+});
+
+test("看板 overlay 在 strictTheme 下颜色名合法", () => {
+	for (const width of [40, 56, 96]) {
+		assert.doesNotThrow(
+			() =>
+				renderBoardOverlay(
+					{
+						check: {
+							taskId: "T1",
+							attempt: 1,
+							verifier: { status: "running", startedAt: 0, trace: ["读取 a.ts", "完成第 1 轮核验"] },
+						},
+						scout: null,
+						selected: -1,
+						scroll: 0,
+						now: 0,
+						width,
+						rows: 24,
+					},
+					strictTheme,
+				),
+			`board-overlay width=${width}`,
+		);
 	}
 });
 

@@ -47,7 +47,8 @@ import { appendLog } from "./store/log.ts";
 import { computeGitTreeFingerprint, ensureInfoExclude, isGitRepo } from "./store/git.ts";
 import { loadCheckState, removeCheckState, type CheckState } from "./store/check.ts";
 import { renderAutoCard, renderWidgetCard } from "./ui/dashboard.ts";
-import { boardActive, boardTrace, renderBoard } from "./ui/board.ts";
+import { boardActive, boardTrace } from "./ui/board.ts";
+import { openBoardOverlay } from "./ui/board-overlay.ts";
 import { WIDGET_NAV_IDLE, classifyWidgetKey, decideWidgetNav, type WidgetNavState } from "./ui/widget-keys.ts";
 import { openBoardDetail } from "./ui/board-detail.ts";
 import { openSessionReplay } from "./ui/session-view.ts";
@@ -1967,7 +1968,6 @@ export class Runtime {
 		// 这张卡是只读展示,不进焦点链。
 		if (this.liveAuto) {
 			const live = this.liveAuto;
-			ctx.ui.setWidget("missions-board", undefined, WIDGET_PLACEMENT);
 			this.unbindWidgetKeys();
 			ctx.ui.setWidget(
 				"missions",
@@ -1988,7 +1988,6 @@ export class Runtime {
 		const a = this.active;
 		if (!a || a.state.phase === "done" || a.state.phase === "halted") {
 			ctx.ui.setWidget("missions", undefined, WIDGET_PLACEMENT);
-			ctx.ui.setWidget("missions-board", undefined, WIDGET_PLACEMENT);
 			this.unbindWidgetKeys();
 			return;
 		}
@@ -2025,40 +2024,27 @@ export class Runtime {
 			},
 			WIDGET_PLACEMENT,
 		);
-		this.refreshBoardWidget(ctx, checkState);
 	}
 
-	private refreshBoardWidget(ctx: any, checkState: CheckState | null): void {
+	/** ↓ 弹出的子 agent 看板 overlay。在按键壳里调,传入此刻的实时快照 */
+	private openBoard(ctx: any, checkState: CheckState | null): Promise<void> {
+		return openBoardOverlay(
+			ctx,
+			() => ({ check: checkState, scout: this.liveScout, now: Date.now() }),
+			(replayCtx: any) => this.openBoardReplay(replayCtx, checkState),
+		);
+	}
+
+	/** overlay 里按 ↵:开子 agent 会话回放;没落盘时回落到动作详情 */
+	private openBoardReplay(ctx: any, checkState: CheckState | null): void {
 		const view = { check: checkState, scout: this.liveScout };
-		if (!boardActive(view)) {
-			ctx.ui.setWidget("missions-board", undefined, WIDGET_PLACEMENT);
+		const sources = replaySources(view);
+		if (sources.length > 0) {
+			void openSessionReplay(ctx, sources, this.cwd, 0);
 			return;
 		}
-		ctx.ui.setWidget(
-			"missions-board",
-			(tui: any, theme: any) => {
-				const timer = setInterval(() => tui.requestRender(), 500);
-				timer.unref();
-				return {
-					render: (width: number) =>
-						renderBoard(
-							{
-								expanded: this.widgetNav.focus === "board",
-								selected: this.widgetNav.selected,
-								scroll: this.widgetNav.scroll,
-								check: checkState,
-								scout: this.liveScout,
-								now: Date.now(),
-								width: Math.min(width, 120),
-							},
-							theme,
-						),
-					invalidate: () => {},
-					dispose: () => clearInterval(timer),
-				};
-			},
-			WIDGET_PLACEMENT,
-		);
+		const line = boardTrace(view)[0] ?? "";
+		void openBoardDetail(ctx, line);
 	}
 
 	private unbindWidgetKeys(): void {
@@ -2151,19 +2137,11 @@ export class Runtime {
 			// 和 ctrl+m 劫持回车同级(CLAUDE.md「UI 层的四个坑」第四条)。
 			// 判定不进 widget-keys.ts:那个纯函数只在按键时被调用,看不见这一刻。
 			if (decided.openStatus) this.afterOverlay(uiCtx, this.openStatus?.(uiCtx));
-			if (decided.openDetail) {
-				// ↵ 打开的是**子 agent 的会话回放**(和主 agent 一样的会话流),
-				// 不再是那一行 activity 的折行 —— 后者答不出「它凭什么这么说」。
-				// 会话没落盘(内存态、旧 mission)时回落到原来的动作详情,
-				// 免得一个键在某些场合什么都不做。
-				const sources = replaySources(view);
-				if (sources.length > 0) {
-					const at = sources.findIndex((s) => s.laneIndex === decided.state.selected);
-					this.afterOverlay(uiCtx, openSessionReplay(uiCtx, sources, this.cwd, at < 0 ? 0 : at));
-				} else {
-					const line = boardTrace(view)[decided.state.selected] ?? "";
-					this.afterOverlay(uiCtx, openBoardDetail(uiCtx, line));
-				}
+			if (decided.openBoard) {
+				// ↓ 弹出看板 overlay:打开的是**子 agent 的会话回放**(和主 agent
+				// 一样的会话流)。overlay 自己管 ↑↓/↵,关掉之后焦点留在常驻卡上,
+				// 由 custom-depth 的归零回调收 —— 这里不用重复清。
+				this.afterOverlay(uiCtx, this.openBoard(uiCtx, checkState));
 			}
 			this.refreshWidget(uiCtx);
 			return { consume: true };

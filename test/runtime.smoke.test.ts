@@ -227,8 +227,12 @@ test("常驻卡与看板必须显式挂在输入框下方 —— pi 的默认值
 	const missed = seen.filter((w) => w.placement !== "belowEditor");
 	assert.deepEqual(missed, [], `这些 setWidget 没写位置:${JSON.stringify(missed)}`);
 	assert.ok(
-		seen.some((w) => w.key === "missions") && seen.some((w) => w.key === "missions-board"),
-		`两块都要覆盖到,实际只碰了:${JSON.stringify(seen.map((w) => w.key))}`,
+		seen.some((w) => w.key === "missions"),
+		`常驻卡要覆盖到,实际只碰了:${JSON.stringify(seen.map((w) => w.key))}`,
+	);
+	assert.ok(
+		!seen.some((w) => w.key === "missions-board"),
+		"看板已改成 ↓ 弹出的 overlay,不应再注册 missions-board widget",
 	);
 });
 
@@ -536,7 +540,6 @@ test("状态卡与子 agent 看板都固定在编辑器下方", async () => {
 		summary: "核验中",
 	};
 	rt.refreshWidget(ctx);
-	assert.deepEqual(placements.get("missions-board"), { placement: "belowEditor" });
 });
 
 test("CHECK widget 运行时刷新计时,销毁后停止", async () => {
@@ -581,6 +584,11 @@ test("有活跃 mission 就监听按键:↓ 选中常驻卡,↓↓ 展开看板,
 	let unsubs = 0;
 	let statusOpened = 0;
 	rt.openStatus = () => void (statusOpened += 1);
+	let boardOpened = 0;
+	(rt as any).openBoard = () => {
+		boardOpened += 1;
+		return Promise.resolve();
+	};
 	(ctx.ui as any).getEditorText = () => "";
 	(ctx.ui as any).onTerminalInput = (fn: typeof listener) => {
 		listener = fn;
@@ -615,21 +623,21 @@ test("有活跃 mission 就监听按键:↓ 选中常驻卡,↓↓ 展开看板,
 	};
 	rt.refreshWidget(ctx);
 	listener!("\x1b[B");
-	assert.equal((rt as any).widgetNav.focus, "board");
+	assert.equal((rt as any).widgetNav.focus, "card", "↓ 焦点留在卡上,弹出的是 overlay 看板");
+	assert.ok(boardOpened >= 1, "overlay 看板被打开过一次");
 
 	// 弹出层关掉之后焦点必须收回输入框 —— 否则卡继续反白、↑ 翻不了历史。
 	// 这一刻没有按键,所以 decideWidgetNav 看不见它;收焦点的是 runtime 的 afterOverlay。
-	assert.equal((rt as any).widgetNav.focus, "board", "前置条件:焦点在看板上");
-	listener!("\r"); // ↵ 打开动作原文页(mock 的 ctx.ui.custom 立即 resolve)
+	listener!("\r"); // ↵ 开状态页(mock 的 ctx.ui.custom 立即 resolve)
 	await Promise.resolve();
 	await Promise.resolve();
 	assert.equal((rt as any).widgetNav.focus, "none", "页关掉之后焦点要回输入框");
 
-	// 核验结束 → 焦点收回常驻卡,监听器仍在(mission 还活着)
+	// 核验结束 → 监听器仍在(mission 还活着),↑ 交还输入框
 	(rt as any).liveCheckState.verifier.status = "completed";
 	rt.refreshWidget(ctx);
 	listener!("\x1b[A");
-	assert.equal((rt as any).widgetNav.focus, "none", "看板没了,↑ 从卡上直接交还输入框");
+	assert.equal((rt as any).widgetNav.focus, "none", "↑ 从卡上直接交还输入框");
 	assert.ok(listener, "mission 还活着,监听器不摘");
 
 	// mission 收尾 → 解绑,焦点清空

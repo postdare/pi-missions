@@ -13,12 +13,12 @@
  *
  * # 两条硬约束,决定了它长这样
  *
- * 1. **widget 有 10 行硬上限**(pi 的 `MAX_WIDGET_LINES`,超出会被截断成
- *    "... (widget truncated)")。所以看板必须自己分页,不能靠内容自然长度。
- * 2. **widget 收不了按键**(`setWidget` 的组件从不进 pi-tui 的 focus 链)。
- *    按键判定在 `widget-keys.ts`(整个 widget 栈共用一个焦点链:输入框 → 常驻卡
- *    → 看板),由 runtime 经 `onTerminalInput` 截;这里只是纯函数:接一个描述
- *    "当前该显示什么"的对象,返回行数组。
+ * 1. 常驻 widget 形态有 10 行硬上限(pi 的 `MAX_WIDGET_LINES`),所以渲染必须
+ *    自己分页,不能靠内容自然长度 —— overlay(`ui/board-overlay.ts`)也复用
+ *    这个窗口算法,只是行数放宽到整个终端高度。
+ * 2. **按键判定**在 `widget-keys.ts`(输入框 → 常驻卡的焦点链;↓ 从卡上弹出
+ *    overlay 看板,Esc 收起,overlay 内部 ↑↓/↵ 在 `board-overlay.ts` 判)。
+ *    这里只是纯函数:接一个描述"当前该显示什么"的对象,返回行数组。
  *
  * 所以这个模块不知道按键、不持有状态。展开与否、选中第几行,都由调用方传进来。
  */
