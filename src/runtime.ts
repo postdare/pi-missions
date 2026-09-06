@@ -20,6 +20,7 @@ import {
 	transitionAutoAdmission,
 	type AutoAdmissionEvent,
 	type AutoAdmissionState,
+	type LiveAutoState,
 } from "./core/admission.ts";
 import { evaluateBaseline, shouldProbeBaseline, type BaselineProbe } from "./core/baseline.ts";
 import { evaluateAsk, needsScopeConfirm, normalizeAskAnswers, roundCapFor, type AskQuestion } from "./core/define.ts";
@@ -45,7 +46,7 @@ import { ensureScaffold } from "./store/scaffold.ts";
 import { appendLog } from "./store/log.ts";
 import { computeGitTreeFingerprint, ensureInfoExclude, isGitRepo } from "./store/git.ts";
 import { loadCheckState, removeCheckState, type CheckState } from "./store/check.ts";
-import { renderWidgetCard } from "./ui/dashboard.ts";
+import { renderAutoCard, renderWidgetCard } from "./ui/dashboard.ts";
 import { boardActive, boardTrace, renderBoard } from "./ui/board.ts";
 import { WIDGET_NAV_IDLE, classifyWidgetKey, decideWidgetNav, type WidgetNavState } from "./ui/widget-keys.ts";
 import { openBoardDetail } from "./ui/board-detail.ts";
@@ -158,6 +159,13 @@ const HANDOFF_NUDGE: Record<string, string> = {
 /** 基线探针的单分支超时。与 CHECK 同量级:基线本来就该快速失败 */
 const BASELINE_TIMEOUT_MS = 600_000;
 
+/**
+ * auto 只读评估的硬上限。真机实测一次完整评估约 1 分钟,留三倍余量。
+ * 常驻卡要把它显示出来(`0:42/3m0s`),所以运行器与渲染必须共用这一个数 ——
+ * 界面上写着一个上限、实际按另一个跑,是比没有上限更糟的谎。
+ */
+const AUTO_ASSESSMENT_TIMEOUT_MS = 180_000;
+
 type RunAutoAssessment = (options: AutoAssessmentOptions) => Promise<AutoAssessmentRun>;
 
 export class Runtime {
@@ -231,6 +239,11 @@ export class Runtime {
 	 * 恢复路径铺路。
 	 */
 	liveScout: LiveScoutState | null = null;
+	/**
+	 * auto 入场评估的进度。同样只在内存里 —— 它连 mission 都还没有,没有可落盘的宿主;
+	 * 进程一死这一轮评估本来就随之作废(迟到结果由 admission 的 requestId 挡掉)。
+	 */
+	liveAuto: LiveAutoState | null = null;
 	activeVerifierControl: VerifierControl | null = null;
 	private checkPromises = new WeakMap<ActiveMission, Promise<void>>();
 	private stagedPlan: StagedPlan | null = null;
@@ -295,6 +308,14 @@ export class Runtime {
 		this.pi.setActiveTools(["read", "grep", "find", "ls"]);
 		const controller = new AbortController();
 		this.autoAbort = controller;
+		// 恢复工具集只能看"这次调用有没有把 mission 建成",不能看 this.active ——
+		// 内存里挂着一个已 done 的旧 mission 时 active 非空,评估一失败就不还工具,
+		// 宿主会一直卡在只读四件套直到重启。
+		let created = false;
+		// 卡先立起来,再去起子会话:建会话本身可能花掉好几秒,那段静止和评估期间的
+		// 静止对人是一回事。
+		this.liveAuto = { startedAt: Date.now(), timeoutMs: AUTO_ASSESSMENT_TIMEOUT_MS, progress: { reads: 0, activity: "" } };
+		this.refreshWidget(ctx);
 		let run: AutoAssessmentRun;
 		try {
 			const cfg = this.modelsConfig().planner;
@@ -305,12 +326,20 @@ export class Runtime {
 					goal: sanitizeGoal(goal),
 					model: configured ?? ctx.model,
 					thinkingLevel: cfg?.thinking ?? DEFAULT_THINKING.planner,
-					timeoutMs: 180_000,
+					timeoutMs: AUTO_ASSESSMENT_TIMEOUT_MS,
 					signal: controller.signal,
+					onProgress: (p) => {
+						if (this.liveAuto) this.liveAuto.progress = p;
+						this.refreshWidget(ctx);
+					},
 				});
 			} catch (error) {
 				run = { assessment: null, failure: error instanceof Error ? error.message : String(error) };
 			}
+			// 评估到此结束,卡立刻退场。**不能拖到 finally** —— 成功那条路上的
+			// refreshWidget 排在 finally 之前,liveAuto 还在的话它会把评估卡又画一遍,
+			// 于是 mission 都建好了,输入框下面还挂着一张永远转下去的"auto 选档"。
+			this.liveAuto = null;
 			if (this.closed || controller.signal.aborted) {
 				await this.applyEvent({ type: "AUTO_ADMISSION_CANCELLED", requestId }, ctx);
 				return { error: "auto 评估已取消" };
@@ -378,6 +407,7 @@ export class Runtime {
 				},
 			);
 			if (finished.error || !this.active) return { error: finished.error ?? "auto 启动提交失败" };
+			created = true;
 
 			// admission 与 mission 的线性化点已经过去；以下只是把已提交状态投影到宿主。
 			// shutdown 若发生在这里，mission 早已创建，不属于迟到评估结果。
@@ -391,7 +421,11 @@ export class Runtime {
 			return { id, tier: decision.tier, phase: this.active.state.phase, reason: decision.reason };
 		} finally {
 			if (this.autoAbort === controller) this.autoAbort = null;
-			if (!this.active && previousTools && !this.closed) this.pi.setActiveTools(previousTools);
+			this.liveAuto = null; // 兜住评估抛异常那条路,正常路径上面已经清过
+			if (!created && previousTools && !this.closed) this.pi.setActiveTools(previousTools);
+			// 成功那条路上 widget 已经在上面刷过(带着新 mission);这里只负责把
+			// 评估卡收掉,失败/取消时不能留一张永远转下去的卡在输入框底下。
+			if (!created) this.refreshWidget(ctx);
 		}
 	}
 
@@ -1927,6 +1961,30 @@ export class Runtime {
 	}
 
 	private refreshWidgetUnsafe(ctx: any): void {
+		// auto 评估:还没有 mission,但屏幕上必须有东西在动。这一段要排在下面的
+		// "没有活跃 mission 就清空"之前 —— 那句正是 auto 期间界面全黑的原因。
+		// 不 bindWidgetKeys:没有活跃 mission 时方向键归编辑器(widget-keys 的守卫之一),
+		// 这张卡是只读展示,不进焦点链。
+		if (this.liveAuto) {
+			const live = this.liveAuto;
+			ctx.ui.setWidget("missions-board", undefined, WIDGET_PLACEMENT);
+			this.unbindWidgetKeys();
+			ctx.ui.setWidget(
+				"missions",
+				(tui: any, theme: any) => {
+					// 秒表要自己走:进度事件之间可能隔着几十秒的模型思考,不重绘就是死的。
+					const timer = setInterval(() => tui.requestRender(), 500);
+					timer.unref();
+					return {
+						render: (width: number) => renderAutoCard(theme, live, Date.now(), Math.min(width, 120)),
+						invalidate: () => {},
+						dispose: () => clearInterval(timer),
+					};
+				},
+				WIDGET_PLACEMENT,
+			);
+			return;
+		}
 		const a = this.active;
 		if (!a || a.state.phase === "done" || a.state.phase === "halted") {
 			ctx.ui.setWidget("missions", undefined, WIDGET_PLACEMENT);

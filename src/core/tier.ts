@@ -96,6 +96,23 @@ function isExactRepoPath(value: unknown): value is string {
 }
 
 /**
+ * 仓库证据的引用。比 `estimatedWritePaths` 宽一档：允许尾部带行号定位
+ * (`src/a.ts:12`、`src/a.ts:12-30`、`src/a.ts:12-30, 44`)。
+ *
+ * 这不是"放松校验"，是把两种东西分开：写入路径要能拿去开文件，必须精确；
+ * 证据引用是给人复核"它究竟读了哪儿"的出处，而 `文件:行` 正是本仓库
+ * scout 一直在用的引用形态(见 LOG 里的 SCOUT 出处行)。原先两者共用
+ * isExactRepoPath，`:` 在黑名单里 —— 真机上模型给的每一条 repo 出处都带行号，
+ * 于是**整份证据被判无效、auto 永远回落 standard**，理由还印成"缺少依据"。
+ */
+function isRepoEvidenceRef(value: unknown): value is string {
+	if (!hasText(value) || value !== value.trim()) return false;
+	const at = value.indexOf(":");
+	if (at < 0) return isExactRepoPath(value);
+	return isExactRepoPath(value.slice(0, at)) && /^\d+(-\d+)?(\s*,\s*\d+(-\d+)?)*$/.test(value.slice(at + 1));
+}
+
+/**
  * 不可信的结构化输出仍须由 L0 校验。证据只能支持预测，不能证明模型判断正确；
  * 实际改动继续由 evaluatePromotion 兜底，预测的单判据也不代替冻结判据。
  * 不读取环境，不修改输入，不采信夹带的 tier/置信分数；无效或矛盾时保守回落。
@@ -109,14 +126,21 @@ export function evaluateAutoTier(input: unknown): AutoTierDecision {
 		|| !["yes", "no", "unknown"].includes(publicApi as string)) {
 		return standard("评估字段缺失或无效，使用 standard");
 	}
-	// Array.from 使稀疏数组中的空洞也参与校验，不能用 every 跳过未知项。
-	if (!Array.isArray(evidence) || evidence.length === 0 || !Array.from(evidence).every((item) =>
-		isRecord(item) && (item.source === "goal" || item.source === "repo")
-		&& hasText(item.reference) && hasText(item.finding)
-		&& (item.source !== "repo" || isExactRepoPath(item.reference)))) {
+	// 逐条筛而不是一条坏就整份作废。坏引用证明不了任何事，所以它不计数；
+	// 但它也不该把同一份里格式良好的出处一起拖下水 —— 那让选档结果取决于
+	// 模型的排版习惯，而不是它究竟读没读仓库(真机上就是这么全线回落的)。
+	// 筛选只会**减少**支持，永远不会凭空造出依据，保守方向不变。
+	// Array.from 使稀疏数组中的空洞也参与筛选，不能用 filter 跳过未知项。
+	const facts = Array.isArray(evidence)
+		? Array.from(evidence).filter((item): item is { source: "goal" | "repo"; reference: string; finding: string } =>
+			isRecord(item) && (item.source === "goal" || item.source === "repo")
+			&& hasText(item.reference) && hasText(item.finding)
+			&& (item.source !== "repo" || isRepoEvidenceRef(item.reference)))
+		: [];
+	if (facts.length === 0) {
 		return standard("缺少有效的目标或仓库依据，使用 standard");
 	}
-	if (!evidence.some((item) => item.source === "repo")) {
+	if (!facts.some((item) => item.source === "repo")) {
 		return standard("缺少仓库依据，不能仅凭目标选档，使用 standard");
 	}
 	if (estimatedWritePaths !== null && (!Array.isArray(estimatedWritePaths)
@@ -132,7 +156,7 @@ export function evaluateAutoTier(input: unknown): AutoTierDecision {
 			return standard("里程碑与单任务、单判据依据矛盾或不明确，使用 standard");
 		}
 		if (milestones.length < 2 || new Set(milestones.map((item) => item.deliverable.trim())).size !== milestones.length
-			|| !evidence.some((item) => item.source === "goal")) {
+			|| !facts.some((item) => item.source === "goal")) {
 			return standard("分阶段需求依据或独立里程碑不足，使用 standard");
 		}
 		return { tier: "complex", reason: "目标与仓库依据明确要求分阶段交付，且各里程碑有独立验证，选择 complex" };

@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { initialState } from "../src/core/machine.ts";
 import type { MissionPlan } from "../src/store/mission.ts";
-import { acLines, overviewLines, renderWidgetCard, taskBlocks, taskLines } from "../src/ui/dashboard.ts";
+import { acLines, overviewLines, renderAutoCard, renderWidgetCard, taskBlocks, taskLines } from "../src/ui/dashboard.ts";
 import { modelRows, modelsFooter, pickerRows, type ModelsPageData } from "../src/ui/models-page.ts";
 import { renderTaskDetail } from "../src/ui/task-detail.ts";
 import { renderStatus } from "../src/ui/status-view.ts";
@@ -94,6 +94,14 @@ test("模型页的三种状态都不会用到不存在的颜色名", () => {
 	assert.doesNotThrow(() => modelsFooter(d, strictTheme));
 	assert.doesNotThrow(() => pickerRows(d.models, 0, d.config.planner, strictTheme));
 	assert.doesNotThrow(() => pickerRows([], 0, undefined, strictTheme));
+});
+
+test("auto 评估卡的颜色名合法 —— 它是没有 mission 时唯一会渲染的常驻卡", () => {
+	for (const progress of [{ reads: 0, activity: "" }, { reads: 3, activity: "读 src/a.ts" }]) {
+		assert.doesNotThrow(() =>
+			renderAutoCard(strictTheme, { startedAt: 0, timeoutMs: 180_000, progress }, 12_000, 100),
+		);
+	}
 });
 
 test("状态面板与 widget 的颜色名都合法(含 spike / define 相位)", () => {

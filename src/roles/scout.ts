@@ -30,6 +30,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { createAgentSessionRecord } from "./session-store.ts";
+import { describeTool } from "./tool-label.ts";
 import { Type } from "typebox";
 import {
 	interpretFinding,
@@ -332,14 +333,4 @@ function updateProgress(event: AgentSessionEvent, usage: ScoutUsage, emit: (a: s
 	usage.cacheRead += u?.cacheRead ?? 0;
 	usage.cacheWrite += u?.cacheWrite ?? 0;
 	usage.cost += u?.cost?.total ?? 0;
-}
-
-function describeTool(name: string, args: any): string {
-	const file = String(args?.file_path ?? args?.path ?? "").trim();
-	if (name === "read") return file ? `读 ${file}` : "读文件";
-	if (name === "grep") return `搜 ${String(args?.pattern ?? "").slice(0, 40) || "代码"}`;
-	if (name === "find") return `找 ${String(args?.pattern ?? "").slice(0, 40) || "文件"}`;
-	if (name === "ls") return file ? `列 ${file}` : "列目录";
-	if (name === "mission_finding") return "提交结论";
-	return name;
 }

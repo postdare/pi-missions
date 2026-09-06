@@ -199,6 +199,12 @@ transition(state: MissionState, event: MissionEvent): { state, effects, error? }
 `/mission new` 先由 `roles/auto-assessor.ts` 的内存 AgentSession 用 read/grep/find/ls 收集结构化事实，
 再由 `evaluateAutoTier()` 确定实际 Tier；依据不足保守落 standard。入场请求身份和取消竞态由
 `core/admission.ts` 裁定，Runtime 将授权与 mission 创建放在同一个无 await 的提交临界区。
+评估跑在 slash 命令的 await 里(实测约 1 分钟，硬上限 `AUTO_ASSESSMENT_TIMEOUT_MS` 3 分钟)，
+期间既没有工具块也没有流式回合，所以进度必须自己往外报:`runAutoAssessment` 的 `onProgress`
+→ `Runtime.liveAuto` → `refreshWidget` → `ui/dashboard.ts` 的 `renderAutoCard`。
+那是**唯一一张没有活跃 mission 也要渲染的常驻卡**,并且刻意不进 widget-keys 的焦点链
+(没有活跃 mission 时方向键归编辑器)。证据引用允许 `文件:行`(`isRepoEvidenceRef`)——
+认不出的条目只作废自己，不作废整份依据。
 
 | | quick | standard | complex |
 |---|---|---|---|

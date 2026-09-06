@@ -40,7 +40,8 @@ COLUMNS=56 node --experimental-strip-types scripts/preview-plan-review.ts all
 # 问答页离线预览:default / open(开放式问题)/ done(已答两题)
 node --experimental-strip-types scripts/preview-ask-review.ts done
 
-# 常驻状态卡(输入框下方的 widget,单行密排):do / check / warn(熔断临界 + 换脑挂起)/ sel(被选中)
+# 常驻状态卡(输入框下方的 widget,单行密排):do / check / warn(熔断临界 + 换脑挂起)/ sel(被选中)/
+#   auto(入场评估 —— 唯一一张没有 mission 的卡)
 COLUMNS=56 node --experimental-strip-types scripts/preview-widget.ts warn
 
 # 人工终审页(quick 档 judge=human):empty(未选)/ pass / reason

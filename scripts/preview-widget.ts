@@ -10,8 +10,9 @@
  *   node --experimental-strip-types scripts/preview-widget.ts check      # 判定相位
  *   node --experimental-strip-types scripts/preview-widget.ts warn       # 熔断临界 + 换脑挂起
  *   node --experimental-strip-types scripts/preview-widget.ts sel        # 焦点落在卡上(空输入框按 ↓)
+ *   node --experimental-strip-types scripts/preview-widget.ts auto       # auto 入场评估(还没有 mission 的那张卡)
  */
-import { renderWidgetCard } from "../src/ui/dashboard.ts";
+import { renderAutoCard, renderWidgetCard } from "../src/ui/dashboard.ts";
 import { initialState } from "../src/core/machine.ts";
 import type { CheckState } from "../src/store/check.ts";
 import type { MissionPlan } from "../src/store/mission.ts";
@@ -81,6 +82,22 @@ if (mode === "warn") {
 		lastFailureReason: "AuthIntegrationTest#refreshToken 断言失败",
 	};
 	s.pendingHandoff = "executor 模型连续同签名失败,建议 escalate L2";
+}
+
+// auto 是唯一一张没有 mission 的常驻卡(/mission new 到选出档位之间的那一分钟)。
+// 它的看点是「窄了先丢什么」:锚(耗时/上限)永远留住,取消提示最先让位。
+if (mode === "auto") {
+	const startedAt = Date.now() - 42_000;
+	console.log(`── width=${width} mode=auto ──`);
+	for (const progress of [
+		{ reads: 0, activity: "" },
+		{ reads: 1, activity: "读取仓库" },
+		{ reads: 7, activity: "读 src/ui/board.ts" },
+		{ reads: 23, activity: "搜 board|setWidget|onTerminalInput" },
+	]) {
+		console.log(renderAutoCard(theme, { startedAt, timeoutMs: 180_000, progress }, Date.now(), width)[0]);
+	}
+	process.exit(0);
 }
 
 const lines = renderWidgetCard(theme, plan, s, Date.now(), width, check, null, mode === "sel");
