@@ -10,10 +10,17 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { isKeyRelease, truncateToWidth } from "@earendil-works/pi-tui";
-import type { Effect, MissionEvent, MissionState, Phase, Role, Tier, TransitionResult } from "./core/types.ts";
+import type { Effect, EntryTier, MissionEvent, MissionState, Phase, Role, Tier, TransitionResult } from "./core/types.ts";
 import { initialState, transition, ROLE_OF } from "./core/machine.ts";
 import { evaluateCriterion } from "./core/criterion.ts";
-import { evaluatePromotion } from "./core/tier.ts";
+import { evaluateAutoTier, evaluatePromotion } from "./core/tier.ts";
+import {
+	autoAdmissionGate,
+	IDLE_AUTO_ADMISSION,
+	transitionAutoAdmission,
+	type AutoAdmissionEvent,
+	type AutoAdmissionState,
+} from "./core/admission.ts";
 import { evaluateBaseline, shouldProbeBaseline, type BaselineProbe } from "./core/baseline.ts";
 import { evaluateAsk, needsScopeConfirm, normalizeAskAnswers, roundCapFor, type AskQuestion } from "./core/define.ts";
 import { evaluateScout, type ScoutFanoutProgress, type ScoutFinding, type ScoutQuestion } from "./core/scout.ts";
@@ -74,6 +81,7 @@ import {
 } from "./roles/models.ts";
 import { type VerifierControl } from "./roles/verifier.ts";
 import { runScouts } from "./roles/scout.ts";
+import { runAutoAssessment, type AutoAssessmentRun, type AutoAssessmentOptions } from "./roles/auto-assessor.ts";
 import { BUILTIN_ALL, gateCheck, MISSION_TOOLS, toolsForPhase } from "./hooks/gate.ts";
 import { IncrementalDiagnostics } from "./hooks/diagnostics.ts";
 import {
@@ -150,8 +158,13 @@ const HANDOFF_NUDGE: Record<string, string> = {
 /** 基线探针的单分支超时。与 CHECK 同量级:基线本来就该快速失败 */
 const BASELINE_TIMEOUT_MS = 600_000;
 
+type RunAutoAssessment = (options: AutoAssessmentOptions) => Promise<AutoAssessmentRun>;
+
 export class Runtime {
 	private closed = false;
+	private autoAdmission: AutoAdmissionState = IDLE_AUTO_ADMISSION;
+	private autoAbort: AbortController | null = null;
+	private readonly runAutoAssessment: RunAutoAssessment;
 	readonly executionAccess = new ExecutionAccess();
 	private readonly eventAccess = new ExecutionAccess();
 	readonly delegation = new DelegationRunner(this);
@@ -190,6 +203,10 @@ export class Runtime {
 
 	onSessionShutdown(): void {
 		this.closed = true;
+		this.autoAbort?.abort();
+		if (this.autoAdmission.status === "evaluating") {
+			void this.applyEvent({ type: "AUTO_ADMISSION_CANCELLED", requestId: this.autoAdmission.requestId }, null);
+		}
 		this.delegation.cancel();
 		this.diagnostics?.dispose();
 		this.diagnostics = null;
@@ -199,7 +216,7 @@ export class Runtime {
 
 	active: ActiveMission | null = null;
 	/** 面板/命令选定的待用档位;下一次 /mission new 消费掉 */
-	pendingTier: Tier | null = null;
+	pendingTier: EntryTier | null = null;
 	private savedProfile: SavedProfile | null = null;
 	private diagnostics: IncrementalDiagnostics | null = null;
 	private suppressHandoffFollowUp = false;
@@ -233,9 +250,10 @@ export class Runtime {
 	readonly cwd: string;
 	private readonly checkRunner: CheckRunner;
 
-	constructor(pi: any, cwd: string) {
+	constructor(pi: any, cwd: string, autoAssessment: RunAutoAssessment = runAutoAssessment) {
 		this.pi = pi;
 		this.cwd = cwd;
+		this.runAutoAssessment = autoAssessment;
 		this.checkRunner = new CheckRunner(this);
 	}
 
@@ -259,6 +277,132 @@ export class Runtime {
 	}
 
 	// ─────────────────────────── 生命周期 ───────────────────────────
+
+	/**
+	 * 默认 auto 入场：先冻结宿主为只读，由独立内存会话采集事实，再让 core 选档。
+	 * 评估失败保守进入 standard；用户取消或会话销毁则丢弃迟到结果，不创建 mission。
+	 */
+	async startAuto(
+		ctx: any,
+		goal: string,
+	): Promise<{ id: string; tier: Tier; phase: Phase; reason: string } | { error: string }> {
+		if (this.busy()) return { error: "已有进行中的 mission 或 auto 评估,先中止当前流程" };
+		if (this.closed) return { error: "会话已结束" };
+		const requestId = crypto.randomUUID();
+		const started = await this.applyEvent({ type: "AUTO_ADMISSION_STARTED", requestId }, ctx);
+		if (started.error) return { error: started.error };
+		const previousTools = this.pi.getActiveTools?.() as string[] | undefined;
+		this.pi.setActiveTools(["read", "grep", "find", "ls"]);
+		const controller = new AbortController();
+		this.autoAbort = controller;
+		let run: AutoAssessmentRun;
+		try {
+			const cfg = this.modelsConfig().planner;
+			const configured = cfg?.provider && cfg?.model ? ctx.modelRegistry?.find?.(cfg.provider, cfg.model) : null;
+			try {
+				run = await this.runAutoAssessment({
+					cwd: this.cwd,
+					goal: sanitizeGoal(goal),
+					model: configured ?? ctx.model,
+					thinkingLevel: cfg?.thinking ?? DEFAULT_THINKING.planner,
+					timeoutMs: 180_000,
+					signal: controller.signal,
+				});
+			} catch (error) {
+				run = { assessment: null, failure: error instanceof Error ? error.message : String(error) };
+			}
+			if (this.closed || controller.signal.aborted) {
+				await this.applyEvent({ type: "AUTO_ADMISSION_CANCELLED", requestId }, ctx);
+				return { error: "auto 评估已取消" };
+			}
+			const decision = run.assessment
+				? evaluateAutoTier(run.assessment)
+				: { tier: "standard" as const, reason: `${run.failure ?? "评估依据不足"}，保守选择 standard` };
+
+			// 启动前所有可能让出事件循环的预检都在原子提交之前完成。取消可能在
+			// isGitRepo 期间抢先消费 admission；那样下面的 FINISHED 会被 core 拒绝，
+			// 提交回调根本不会运行，不会留下需要回滚的 CURRENT/SNAPSHOT。
+			const cleanGoal = sanitizeGoal(goal);
+			const l = this.layout;
+			let git: boolean;
+			try {
+				if (decision.tier !== "quick") ensureScaffold(l);
+				git = await isGitRepo(this.exec, this.cwd);
+				if (git && decision.tier !== "quick") this.ensureStateExcludes();
+			} catch (error) {
+				await this.applyEvent({ type: "AUTO_ADMISSION_CANCELLED", requestId }, ctx);
+				return {
+					error: this.closed || controller.signal.aborted
+						? "auto 评估已取消"
+						: `auto 启动预检失败:${error instanceof Error ? error.message : String(error)}`,
+				};
+			}
+			const id = decision.tier === "quick"
+				? `quick-${Date.now().toString(36)}`
+				: uniqueMissionId(
+					`${new Date().toISOString().slice(0, 10)}-${slugify(cleanGoal)}`,
+					(candidate) => fs.existsSync(statePaths(l, candidate).dir),
+				);
+			const plan: MissionPlan = decision.tier === "quick"
+				? {
+					missionId: id, tier: "quick", goal: cleanGoal, acceptanceCriteria: [],
+					milestones: [{ id: "M1", title: cleanGoal, tasks: [{ id: "T1", title: cleanGoal, verify: [] }] }],
+					verifyScript: "", createdAt: Date.now(),
+				}
+				: {
+					missionId: id, tier: decision.tier, goal: cleanGoal, acceptanceCriteria: [],
+					milestones: [], verifyScript: "", createdAt: Date.now(),
+				};
+
+			const finished = await this.applyEvent(
+				{ type: "AUTO_ADMISSION_FINISHED", requestId },
+				ctx,
+				() => {
+					if (decision.tier === "quick") {
+						this.active = {
+							plan, state: initialState({ missionId: id, tier: "quick", taskOrder: ["T1"] }),
+							inMemory: true, git, revision: 0, generation: 0, stall: null, handoff: null,
+						};
+					} else {
+						const snapshot = this.repository.create(plan, initialState({ missionId: id, tier: decision.tier, taskOrder: [] }));
+						this.active = {
+							plan: snapshot.plan, state: snapshot.state, inMemory: false, git,
+							revision: snapshot.revision, generation: snapshot.artifacts.generation,
+							handoff: snapshot.handoff, stall: null,
+						};
+						removeCheckState(statePaths(l, id).checkJson);
+					}
+					this.liveCheckState = null;
+					this.savedProfile = saveProfile(this.pi, ctx);
+					if (decision.tier !== "quick") this.persistProfile();
+				},
+			);
+			if (finished.error || !this.active) return { error: finished.error ?? "auto 启动提交失败" };
+
+			// admission 与 mission 的线性化点已经过去；以下只是把已提交状态投影到宿主。
+			// shutdown 若发生在这里，mission 早已创建，不属于迟到评估结果。
+			if (!this.closed) {
+				const phase = this.active.state.phase;
+				this.pi.setActiveTools(toolsForPhase(phase, decision.tier));
+				const role = ROLE_OF[phase];
+				if (role) await applyRole(this.pi, ctx, role, this.modelsConfig(), (m) => this.warn(ctx, m));
+				if (!this.closed) this.refreshWidget(ctx);
+			}
+			return { id, tier: decision.tier, phase: this.active.state.phase, reason: decision.reason };
+		} finally {
+			if (this.autoAbort === controller) this.autoAbort = null;
+			if (!this.active && previousTools && !this.closed) this.pi.setActiveTools(previousTools);
+		}
+	}
+
+	/** 取消尚未落成 mission 的 auto 入场。 */
+	async cancelAuto(ctx: any): Promise<boolean> {
+		if (this.autoAdmission.status !== "evaluating") return false;
+		const requestId = this.autoAdmission.requestId;
+		this.autoAbort?.abort();
+		await this.applyEvent({ type: "AUTO_ADMISSION_CANCELLED", requestId }, ctx);
+		return true;
+	}
 
 	/** /mission new:scaffold + 初始状态 + 进入 plan 相位 */
 	async startNew(
@@ -562,7 +706,24 @@ export class Runtime {
 
 	// ─────────────────────────── 事件应用与效果翻译 ───────────────────────────
 
-	async applyEvent(ev: MissionEvent, ctx: any): Promise<TransitionResult> {
+	async applyEvent(
+		ev: MissionEvent | AutoAdmissionEvent,
+		ctx: any,
+		commitAdmission?: () => void,
+	): Promise<TransitionResult> {
+		if (ev.type === "AUTO_ADMISSION_STARTED" || ev.type === "AUTO_ADMISSION_FINISHED" || ev.type === "AUTO_ADMISSION_CANCELLED") {
+			return this.eventAccess.run(async () => {
+				const result = transitionAutoAdmission(this.autoAdmission, ev);
+				if (result.error) {
+					return { state: (this.active?.state ?? null) as never, effects: [], error: result.error };
+				}
+				// FINISHED 的授权与 mission 创建共用一次同步临界区。回调不得 await；
+				// 这样取消要么先发生并使授权过期，要么只能看到已完整提交的 mission。
+				if (ev.type === "AUTO_ADMISSION_FINISHED") commitAdmission?.();
+				this.autoAdmission = result.state;
+				return { state: (this.active?.state ?? null) as never, effects: [] };
+			});
+		}
 		if (ev.type === "ABORT") this.delegation.cancel();
 		// 同 executeMutation：提交也不能排在委派后面等。集成/丢弃不看这个标志——
 		// 那是取消一个跑飞批次的出口,拦住它就没人能收场了。
@@ -949,6 +1110,8 @@ export class Runtime {
 	// ─────────────────────────── 闸门 ───────────────────────────
 
 	gate(toolName: string, input: Record<string, unknown>): string | null {
+		const admissionReason = autoAdmissionGate(this.autoAdmission, toolName);
+		if (admissionReason) return admissionReason;
 		const a = this.active;
 		if (!a) return null;
 		return gateCheck({
@@ -1617,14 +1780,15 @@ export class Runtime {
 	}
 
 	/** 消费待选档位(返回后清除) */
-	consumePendingTier(): Tier | null {
+	consumePendingTier(): EntryTier | null {
 		const t = this.pendingTier;
 		this.pendingTier = null;
 		return t;
 	}
 
 	private busy(): boolean {
-		return !!this.active && this.active.state.phase !== "done" && this.active.state.phase !== "halted";
+		const missionBusy = !!this.active && this.active.state.phase !== "done" && this.active.state.phase !== "halted";
+		return missionBusy || this.autoAdmission.status === "evaluating";
 	}
 
 	/**

@@ -54,7 +54,8 @@ pi-missions 是跑在 [pi](https://github.com/earendil-works/pi-coding-agent) �
 │  │  │  breaker.ts   失败签名 + 熔断 + 升级判定       │  │   │
 │  │  │  verdict.ts   证据 → pass/fail/inconclusive    │  │   │
 │  │  │  baseline.ts  冻结时的基线红绿校验              │  │   │
-│  │  │  tier.ts      三档与自动升档 + 进 DO 的准入      │  │   │
+│  │  │  tier.ts      auto 入场分流 + 三档自动升档       │  │
+│  │  │  admission.ts auto 请求身份、互斥与只读闸门     │  │   │
 │  │  └────────────────────────────────────────────────┘  │   │
 │  │                                                     │   │
 │  │  src/store/   仓库读写(计划/状态/日志/证据/路径)   │   │
@@ -194,10 +195,14 @@ transition(state: MissionState, event: MissionEvent): { state, effects, error? }
 ### 4.2 档位(Tier)
 
 `quick | standard | complex`(`Tier`,`src/core/types.ts`)。**升档自动,降档手动。**
+`auto` 是默认入场选择(`EntryTier`)，不是第四种执行 Tier，也不会写进 `MissionState` 或历史 snapshot。
+`/mission new` 先由 `roles/auto-assessor.ts` 的内存 AgentSession 用 read/grep/find/ls 收集结构化事实，
+再由 `evaluateAutoTier()` 确定实际 Tier；依据不足保守落 standard。入场请求身份和取消竞态由
+`core/admission.ts` 裁定，Runtime 将授权与 mission 创建放在同一个无 await 的提交临界区。
 
 | | quick | standard | complex |
 |---|---|---|---|
-| 入口 | `/mission quick <任务>` | `/mission new` | `/mission new --tier=complex` |
+| 显式入口 | `/mission quick <任务>` | `/mission new --tier=standard` | `/mission new --tier=complex` |
 | 起始相位 | `plan`(定判据后冻结进 DO) | `define` | `define` |
 | 落盘 | 否(`inMemory: true`) | 是 | 是,里程碑分文件 |
 | 判定依据 | 一条 `QuickCriterion`(ai/human/command),**进 DO 前冻结** | verify.sh 分支 + 进程内独立 Verifier | 同左 + 里程碑回归 |

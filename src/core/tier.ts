@@ -1,7 +1,7 @@
 /**
  * pi-missions · core/tier
  *
- * 三档与自动升档规则。升档自动,降档手动 —— 防止 agent 在小任务里死磕,
+ * auto 入场分流与三档自动升档规则。升档自动,降档手动 —— 防止 agent 在小任务里死磕,
  * 也防止大任务躲在低档位里绕过验证闸门。
  *
  * 判据必须机械可测(I7):改动文件数、是否触及公开 API、尝试次数、
@@ -60,6 +60,94 @@ export function evaluatePromotion(s: PromotionSignals): Promotion | null {
 	}
 
 	return null;
+}
+
+// ─────────────────────────── 自动入场分流 ───────────────────────────
+
+/** 模型提供事实依据，不提供可生效的档位；未知事实必须显式保留未知。 */
+export interface AutoTierAssessment {
+	singleTask: boolean | null;
+	singleCriterion: boolean | null;
+	estimatedWritePaths: string[] | null;
+	publicApi: "yes" | "no" | "unknown";
+	requiresMilestones: boolean | null;
+	milestones: Array<{ deliverable: string; verification: string }>;
+	evidence: Array<{ source: "goal" | "repo"; reference: string; finding: string }>;
+}
+
+export interface AutoTierDecision {
+	tier: Tier;
+	reason: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasText(value: unknown): value is string {
+	return typeof value === "string" && value.trim().length > 0;
+}
+
+/** 只接受精确的仓库相对路径，不猜测 glob、绝对路径或未知范围。 */
+function isExactRepoPath(value: unknown): value is string {
+	if (!hasText(value) || value !== value.trim()) return false;
+	if (/[\\\\:*?\[\]{}\x00-\x1f\x7f]/u.test(value)) return false;
+	return value.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
+
+/**
+ * 不可信的结构化输出仍须由 L0 校验。证据只能支持预测，不能证明模型判断正确；
+ * 实际改动继续由 evaluatePromotion 兜底，预测的单判据也不代替冻结判据。
+ * 不读取环境，不修改输入，不采信夹带的 tier/置信分数；无效或矛盾时保守回落。
+ */
+export function evaluateAutoTier(input: unknown): AutoTierDecision {
+	const standard = (reason: string): AutoTierDecision => ({ tier: "standard", reason });
+	if (!isRecord(input)) return standard("评估依据不足，使用 standard 澄清需求");
+	const { singleTask, singleCriterion, estimatedWritePaths, publicApi, requiresMilestones, milestones, evidence } = input;
+	const nullableBoolean = (value: unknown) => value === true || value === false || value === null;
+	if (!nullableBoolean(singleTask) || !nullableBoolean(singleCriterion) || !nullableBoolean(requiresMilestones)
+		|| !["yes", "no", "unknown"].includes(publicApi as string)) {
+		return standard("评估字段缺失或无效，使用 standard");
+	}
+	// Array.from 使稀疏数组中的空洞也参与校验，不能用 every 跳过未知项。
+	if (!Array.isArray(evidence) || evidence.length === 0 || !Array.from(evidence).every((item) =>
+		isRecord(item) && (item.source === "goal" || item.source === "repo")
+		&& hasText(item.reference) && hasText(item.finding)
+		&& (item.source !== "repo" || isExactRepoPath(item.reference)))) {
+		return standard("缺少有效的目标或仓库依据，使用 standard");
+	}
+	if (!evidence.some((item) => item.source === "repo")) {
+		return standard("缺少仓库依据，不能仅凭目标选档，使用 standard");
+	}
+	if (estimatedWritePaths !== null && (!Array.isArray(estimatedWritePaths)
+		|| !Array.from(estimatedWritePaths).every(isExactRepoPath))) {
+		return standard("预计改动路径缺失或范围不明确，使用 standard");
+	}
+	if (!Array.isArray(milestones) || !Array.from(milestones).every((item) =>
+		isRecord(item) && hasText(item.deliverable) && hasText(item.verification))) {
+		return standard("里程碑交付物或逐阶段验证不完整，使用 standard");
+	}
+	if (requiresMilestones === true) {
+		if (singleTask !== false || singleCriterion !== false) {
+			return standard("里程碑与单任务、单判据依据矛盾或不明确，使用 standard");
+		}
+		if (milestones.length < 2 || new Set(milestones.map((item) => item.deliverable.trim())).size !== milestones.length
+			|| !evidence.some((item) => item.source === "goal")) {
+			return standard("分阶段需求依据或独立里程碑不足，使用 standard");
+		}
+		return { tier: "complex", reason: "目标与仓库依据明确要求分阶段交付，且各里程碑有独立验证，选择 complex" };
+	}
+	if (requiresMilestones !== false || milestones.length !== 0) {
+		return standard("里程碑需求未知或依据矛盾，使用 standard");
+	}
+	if (singleTask !== true || singleCriterion !== true) {
+		return standard("尚未明确为单任务、单条完成判据，使用 standard");
+	}
+	if (publicApi !== "no") return standard("涉及公开 API 或影响未知，使用 standard");
+	if (estimatedWritePaths === null) return standard("预计改动范围未知，使用 standard");
+	const files = new Set(estimatedWritePaths as string[]).size;
+	if (files > 5) return standard(`预计改动 ${files} 个文件，超过 quick 的 5 文件边界，使用 standard`);
+	return { tier: "quick", reason: `仓库依据支持单任务、单判据，预计改动 ${files} 个文件且不触及公开 API，选择 quick` };
 }
 
 // ─────────────────────────── 关于准入判定 ───────────────────────────

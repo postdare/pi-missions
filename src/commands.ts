@@ -110,7 +110,9 @@ export function registerCommands(pi: any, getRuntime: GetRuntime): void {
 			}
 
 			// pi 重建扩展实例后内存态丢失(newSession/reload/重启)——先从磁盘接上再干活(I1)
-			const ATTACH_FIRST = new Set(["next", "verify", "escalate", "plan", "abort", "models", "workers"]);
+			// abort 必须先给尚未落盘的 auto 入场一个取消机会；若先 ensureAttached，
+			// 可能反而接上 CURRENT 指向的旧 mission，遗漏正在跑的评估。
+			const ATTACH_FIRST = new Set(["next", "verify", "escalate", "plan", "models", "workers"]);
 			if (ATTACH_FIRST.has(sub)) await rt.ensureAttached(ctx);
 
 			switch (sub) {
@@ -124,10 +126,10 @@ export function registerCommands(pi: any, getRuntime: GetRuntime): void {
 					break;
 				}
 				case "tier": {
-					// 手动设定档位指示(不经面板);取消按 Esc,不再提供 off 子命令
+					// 手动设定入场选择(不经面板);auto 只负责选档，不进入 MissionState。
 					const t = rest.trim();
-					if (t !== "quick" && t !== "standard" && t !== "complex") {
-						return notifyUsage(ctx, "用法:/mission tier quick|standard|complex(取消:按 Esc)");
+					if (t !== "auto" && t !== "quick" && t !== "standard" && t !== "complex") {
+						return notifyUsage(ctx, "用法:/mission tier auto|quick|standard|complex(取消:按 Esc)");
 					}
 					rt.pendingTier = t;
 					applyTierSelection(
@@ -142,14 +144,23 @@ export function registerCommands(pi: any, getRuntime: GetRuntime): void {
 				}
 
 				case "new": {
-					const tier = flags.tier ?? rt.consumePendingTier() ?? "standard";
-					if (tier !== "standard" && tier !== "complex") {
-						ctx.ui.notify(`未知档位 --tier=${tier}(可选 standard|complex;单任务请用 /mission quick)`, "error");
+					if (!rest) return notifyUsage(ctx, "用法:/mission new <目标> [--tier=auto|standard|complex]");
+					const tier = flags.tier ?? rt.consumePendingTier() ?? "auto";
+					if (tier !== "auto" && tier !== "standard" && tier !== "complex") {
+						ctx.ui.notify(`未知档位 --tier=${tier}(可选 auto|standard|complex;单任务请用 /mission quick)`, "error");
 						return;
 					}
-					if (!rest) return notifyUsage(ctx, "用法:/mission new <目标> [--tier=standard|complex]");
+					if (tier === "auto") {
+						const r = await rt.startAuto(ctx, rest);
+						if ("error" in r) return notifyUsage(ctx, r.error);
+						rt.pendingTier = null;
+						clearTierIndicator(ctx);
+						pi.sendUserMessage(autoKickoff(rt.config.missionsDir, r, rest), { deliverAs: "followUp" });
+						return;
+					}
 					const r = await rt.startNew(ctx, rest, tier);
 					if ("error" in r) return notifyUsage(ctx, r.error);
+					rt.pendingTier = null;
 					clearTierIndicator(ctx); // 档位已被消费,状态条接管
 					pi.sendUserMessage(kickoff(rt.config.missionsDir, r.id, tier, rest, r.phase), { deliverAs: "followUp" });
 					return;
@@ -234,6 +245,11 @@ export function registerCommands(pi: any, getRuntime: GetRuntime): void {
 				}
 
 				case "abort": {
+					if (await rt.cancelAuto(ctx)) {
+						ctx.ui.notify("auto 评估已取消，不会创建 mission", "info");
+						return;
+					}
+					await rt.ensureAttached(ctx);
 					const a = rt.active;
 					if (!a) return notifyUsage(ctx, "无活动 mission");
 					const r = await rt.applyEvent({ type: "ABORT", at: Date.now(), reason: rest || "人工中止" }, ctx);
@@ -269,6 +285,19 @@ export function registerCommands(pi: any, getRuntime: GetRuntime): void {
 			}
 		},
 	});
+}
+
+/** auto 只负责选档；开场白随后完全复用实际档位的既有入口说明。 */
+function autoKickoff(
+	dirName: string,
+	result: { id: string; tier: "quick" | "standard" | "complex"; phase: string; reason: string },
+	goal: string,
+): string {
+	const selection = `[pi-missions] auto → ${result.tier}。选择理由:${result.reason}`;
+	if (result.tier === "quick") {
+		return `${selection}\n注意:quick 是内存轻量任务，不落盘，重启后不能恢复。\n${quickKickoff(result.id, goal, null)}`;
+	}
+	return `${selection}\n${kickoff(dirName, result.id, result.tier, goal, result.phase)}`;
 }
 
 /**

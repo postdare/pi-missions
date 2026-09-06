@@ -2,7 +2,7 @@
 
 双层循环工作流引擎,跑在 [pi](https://github.com/earendil-works/pi-coding-agent) 上。
 外层 PDCA 管任务分解与进度追踪,内层操控循环管执行中的质量控制与自我修正。
-提供 quick / standard / complex 三档。
+执行仍分 quick / standard / complex 三档；新建入口默认用 `auto` 只读评估后代选。
 
 **L0(扩展进程内的纯 TypeScript)是唯一的裁判;LLM 只是执行者。**
 LLM 永远不能自己宣布"我做完了"——它只能提交,由 L0 依据证据判定。
@@ -92,7 +92,7 @@ pi remove git:github.com/postdare/pi-missions
 ## 用法
 
 扩展随包带一个 pi skill(`skills/pi-missions/`),装载后模型在任何会话里都能拿到
-「该不该开 mission、三档怎么选、入口命令怎么写」的入场导览;相位内的行为规范仍由
+「该不该开 mission、默认 auto 怎么分流、显式档位入口怎么写」的入场导览;相位内的行为规范仍由
 系统按相位自动注入,skill 不重复。
 
 `/missions` 是主入口 —— 两页,`Tab` 切换(`←/→` 同效)。选中行整行铺背景、行首 `▸` 是光标;
@@ -102,7 +102,7 @@ pi remove git:github.com/postdare/pi-missions
 ╭─ MISSIONS ────────────────────────────────────────────────── 5 个 mission ─╮
 │  任务   模型                                               输入以筛选任务… │
 │                                                                            │
-│   + 开始新任务   standard  任务列表 + 验证闸门(默认)           Ctrl+L 换档 │
+│   + 开始新任务   auto  先读仓库,自动选择实际档位(默认)         Ctrl+L 换档 │
 │                                                                            │
 │   状态    更新   进度        目标                                          │
 │ ▸ ⚠ 执行  3min   █──── 1/4   把登录鉴权从 session 迁移到 JWT               │
@@ -117,10 +117,10 @@ pi remove git:github.com/postdare/pi-missions
 | 命令 | 作用 |
 |---|---|
 | `/missions` | 主面板,两页(`Tab` 切换):**任务**(新建 + 历史,`Ctrl+L` 换档位)· **模型**(角色 → 模型/thinking) |
-| `/mission new <目标> [--tier=standard\|complex]` | 新建并进入 PLAN 相位 |
-| `/mission quick <任务> --verify "<命令>"` | 单任务快捷档,不落盘。**`--verify` 是判定的唯一依据,必须给**;不给则自动升 standard 走 PLAN |
+| `/mission new <目标> [--tier=auto\|standard\|complex]` | 新建任务。默认 `auto`:先只读评估仓库，再进入实际档位；依据不足走 standard |
+| `/mission quick <任务> [--verify "<命令>"]` | 显式单任务快捷档,不落盘。无 `--verify` 时先在只读 PLAN 自定判据；该参数只是直接冻结命令判据的加速器 |
 | `/mission status` | 当前 mission 状态总览(双栏内联页:左「概览/验收」· 右「任务 + 日志」,`Tab` 切焦点分别滚动;焦点在任务段时 `↑↓` 选任务,`Enter` 查看任务详情页;窄终端自动退化成单栏) |
-| `/mission tier <quick\|standard\|complex>` | 设定待用档位:编辑器边框随档位换色,直接输入目标回车即开 mission(取消:按 `Esc`) |
+| `/mission tier <auto\|quick\|standard\|complex>` | 设定待用入口:编辑器边框显示选择,直接输入目标回车即开 mission(默认 auto；取消按 `Esc`) |
 | `/mission next` | 换脑:创建干净会话继续(唯一解除 pendingHandoff 的出口) |
 | `/mission verify` | do 相位手动触发一次 CHECK |
 | `/mission escalate --level=2\|3` | 人工升级 |
@@ -228,15 +228,22 @@ LLM 可调用的工具五个,按相位分发:`mission_ask` / `mission_define`(DE
 
 | | quick | standard | complex |
 |---|---|---|---|
-| 入口 | `/mission quick --verify "<命令>"` | `/mission new` | `/mission new --tier=complex` |
-| 起始相位 | PLAN(建好即冻结进 DO) | DEFINE | DEFINE |
+| 入口 | `/mission quick` | `/mission new --tier=standard` | `/mission new --tier=complex` |
+| 起始相位 | PLAN(定判据后进 DO) | DEFINE | DEFINE |
 | v2 snapshot | 不落盘(升档时补落盘) | 落盘,任务级 | 落盘,含里程碑 |
-| 验证 | hard(`--verify` 的命令,进 DO 前冻结) | hard + 子进程 semi | hard + semi + 里程碑回归 |
+| 验证 | `QuickCriterion`(ai/human/command,进 DO 前冻结) | hard + 子进程 semi | hard + semi + 里程碑回归 |
 | 换脑 | 不换 | 水位/升级触发 | 每任务换 + 升级换 |
 | 熔断阈值 | 2 | 3 | 3 |
 
-**升档自动,降档手动。** 判据机械可测:attempts≥2、改动文件 >5、触及公开 API
-(`publicApiGlobs` 配置)、2 次改方案(L2)。
+**默认 auto 不是第四档。** `/mission new` 会先启动一个不落盘的只读评估会话，只开放
+`read/grep/find/ls`，模型提交结构化事实后由 `core/tier.ts` 的 `evaluateAutoTier()` 裁定:
+只有明确为单任务、单条完成判据、预计改动不超过 5 个精确路径且不触及公开 API 才选 quick；
+目标明确要求至少两个独立交付物和逐里程碑验证才选 complex；信息不足、依据不足或矛盾一律
+保守选 standard。结果直接继续，不增加确认页；界面会显示实际档位与理由，quick 另行提示不落盘。
+可用 `--tier=auto`、`/mission tier auto`，也可显式选择三档。
+
+**升档自动,降档手动。** 执行中的判据机械可测:attempts≥2、改动文件 >5、触及公开 API
+(`publicApiGlobs` 配置)、2 次改方案(L2)。auto 的预计范围不能替代这些实际信号。
 
 **方案(approach):** `MissionPlan` 带一段 `approach{summary, decisions[]}` ——
 打算怎么做、动哪几个模块、否决了什么。**complex 强制**,standard/quick 可选。
@@ -244,9 +251,9 @@ LLM 可调用的工具五个,按相位分发:`mission_ask` / `mission_define`(DE
 一整片方案空间),所以只做最弱的校验(summary/decisions 非空、每条决策有 `why`)——
 真正的过滤器是人在评审页读它。
 
-**入口守卫(I2/I3):** `/mission quick` 不带 `--verify` 时不进 DO —— 判定依据必须先于执行
-冻结,否则等于让执行者干完活再自己挑裁判。这种输入自动升 standard,由 PLAN 相位
-写出可执行的 AC。判定见 `core/tier.ts` 的 `evaluateAdmission()`。
+**入口守卫(I2/I3):** `/mission quick` 不带 `--verify` 时停在只读 PLAN，由 AI 看过代码后调用
+`mission_criterion` 冻结判据，随后才解锁 DO。`--verify` 只是直接冻结命令判据的加速器，
+不是准入要求；auto 选中 quick 也走同一条闸门。
 
 ## 证据分级(I3)
 
@@ -273,7 +280,7 @@ DEFINE ─▶ PLAN ──▶ DO ⇄ CHECK ──▶ ACT
 ```
 
 standard/complex 起于 DEFINE(`core/machine.ts` 的 `START_PHASE`);quick 档没有 AC
-要定义,建好即冻结进 DO。DEFINE 只有只读工具加两个:
+要定义，起于只读 PLAN 并先冻结 `QuickCriterion`。DEFINE 只有只读工具加两个:
 
 - `mission_ask` —— 把"不知道就写不出完成条件"的问题交给人。闸门在
   `core/define.ts` 的 `evaluateAsk`,四条都是机械的:
@@ -294,8 +301,8 @@ DEFINE 产出一张人话的完成条件清单(DW1、DW2…),PLAN 的每条 AC �
 每条 AC 至少覆盖一条 DW(**没夹带**)。漏的那条就是"人以为会做、机器不会验"的部分;
 孤儿 AC 则是 planner 在人批准的目标之外自己加了戏,而它会被冻结成只读。
 
-覆盖校验只在 mission 经过 DEFINE 时跑。quick 档没有 DEFINE 相位(判定依据是 `--verify`
-冻结的那条命令),但凡走过 DEFINE 的 mission,`doneWhen` 必须非空、每条 AC 必须带 `covers`。
+覆盖校验只在 mission 经过 DEFINE 时跑。quick 档没有 DEFINE 相位(判定依据是进 DO 前
+冻结的 `QuickCriterion`),但凡走过 DEFINE 的 mission,`doneWhen` 必须非空、每条 AC 必须带 `covers`。
 
 连带的收益是升级阶梯三级第一次各有物理落点:
 **L1 → 代码;L2 → `approach`(方案);L3 → `doneWhen` / `nonGoals`。**
@@ -621,11 +628,12 @@ src/
 │   ├── breaker.ts      # 失败签名归一化 + 熔断 + 升级阶梯
 │   ├── verdict.ts      # 证据分级与判定
 │   ├── baseline.ts     # 冻结时的基线红绿校验(挡空壳 AC)
-│   ├── tier.ts         # 三档与自动升档 + 进 DO 的准入守卫
+│   ├── tier.ts         # auto 入场分流 + 三档自动升档
+│   ├── admission.ts    # auto 入场请求身份、互斥与只读闸门
 │   ├── coverage.ts     # 完成条件 ↔ AC 的覆盖校验
 │   └── review.ts       # 计划打回的记账与硬拦(3 次转 L3)
 ├── store/              # v2 Repository、不可变 generation、LOG、git、证据归档
-├── roles/              # models.json 角色模型 + 进程内 Verifier AgentSession
+├── roles/              # models.json + 只读 auto/Scout/Verifier AgentSession
 ├── hooks/              # tool_call 闸门 + 编辑级增量反馈
 └── ui/                 # 主面板 + 计划评审页 + 状态视图 + verdict/状态卡片
 templates/              # 相位提示词 + missions/README —— 每次 /mission new 按此重铺进目标仓库

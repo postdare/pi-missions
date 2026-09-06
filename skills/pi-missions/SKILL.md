@@ -1,6 +1,6 @@
 ---
 name: pi-missions
-description: 判断当前任务该不该用 pi-missions 开一个 mission、开哪一档(quick/standard/complex),入口命令怎么写。pi-missions 是跑在 pi 上的双层循环工作流引擎:判定权在执行者之外(纯代码闸门 + 独立验证者 + 人工终审),状态落在仓库里,可换脑接力。任务要动多处代码、需要留下可追溯的判定过程、或可能中途换会话接着干时读它;一次性问答、读代码解释、改完即弃的脚本不用。
+description: 判断当前任务该不该用 pi-missions；默认 auto 会只读仓库并在 quick/standard/complex 中保守选档，也说明显式入口。pi-missions 是跑在 pi 上的双层循环工作流引擎:判定权在执行者之外(纯代码闸门 + 独立验证者 + 人工终审),状态落在仓库里,可换脑接力。任务要动多处代码、需要留下可追溯的判定过程、或可能中途换会话接着干时读它;一次性问答、读代码解释、改完即弃的脚本不用。
 ---
 
 # pi-missions 入场导览
@@ -20,19 +20,26 @@ description: 判断当前任务该不该用 pi-missions 开一个 mission、开�
 
 不开的场合:一次性问答、读代码解释、临时探查、改完即弃的脚本。直接做,别上流程。
 
-## 三档怎么选
+## 默认让 auto 选
 
-判据只有一条:**动手之前,你能不能说清「做完长什么样」?**
-注意问的是"说得清吗",不是"写得出命令吗" —— 这两件事不一样,只有前者说不清才该升档。
+`/mission new <目标>` 默认使用 **auto**。它先启动不落盘的只读评估会话查看目标与仓库，
+只开放 read/grep/find/ls；模型只提交结构化事实，真正档位由纯代码裁定，不采信模型自报档位:
 
-| 档 | 判据 | 入口 |
+- 只有明确为单任务、单条完成判据、预计改动不超过 5 个精确文件且不触及公开 API，才选 quick；
+- 目标明确要求至少两个独立交付物和逐里程碑验证，才选 complex；
+- 信息不足、依据不足或互相矛盾，一律保守选 standard。
+
+选完直接进入实际档位，不增加确认页；开场会显示理由。auto 选中的 quick 仍然**不落盘**，
+重启后不能恢复。需要固定入口时可用 `--tier=auto`、`/mission tier auto`，或显式选择下表三档。
+普通聊天不会自动变成 mission。
+
+| 执行档位 | 适用情形 | 显式入口 |
 |---|---|---|
-| quick | 一句话就能说清怎么算做好了 | `/mission quick <任务>` |
-| standard | 说不清,或需要拆成多个任务 | `/mission new <目标>` |
+| quick | 一句话能说清怎么算做好，且接受不落盘 | `/mission quick <任务>` |
+| standard | 需要澄清或拆成多个任务 | `/mission new --tier=standard <目标>` |
 | complex | 需要里程碑分解 + 方案评审 | `/mission new --tier=complex <目标>` |
 
-**档位只升不降,而且是自动的**,所以拿不准就往低了选 —— 选低了系统会把你抬上去,
-选高了那些相位就是纯开销。自动升档的机械触发点:
+**执行档位只升不降,而且会自动升档**。auto 的预计范围不替代执行中的机械触发点:
 
 - quick → standard:**第一次没过就升**(走完一轮 ACT 诊断,quick 在本档内不重试);
   改动超过 5 个文件、或触及公开 API,同样立刻升;
@@ -75,10 +82,11 @@ quick **不问你**任何东西。开工后它先在 PLAN 相位用只读工具�
 
 - `/mission quick <任务>` —— 单任务快捷档;AI 自己定判据(可 `--verify "<命令>"` 直接给)。
   不落盘,状态只在内存里 —— 直到升档 standard 才落到 `missions/`
-- `/mission new <目标>` —— standard/complex,起于 DEFINE
+- `/mission new <目标>` —— 默认 auto 只读评估后进入三档之一；依据不足选 standard
+- `/mission new <目标> --tier=auto|standard|complex` —— 固定 auto 或持久化档位入口
 - `/missions` —— 面板:所有 mission 的状态、成本、恢复/中止
 - `/mission status` —— 当前 mission 的详情卡片
-- `/mission tier <quick|standard|complex>` —— 设定待用档位,之后直接输入目标回车即开(Esc 取消)
+- `/mission tier <auto|quick|standard|complex>` —— 设定待用入口,之后直接输入目标回车即开(Esc 取消)
 
 ## 硬性规则(违反了会被闸门拦,别试)
 

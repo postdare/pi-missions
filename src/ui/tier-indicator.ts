@@ -28,23 +28,24 @@
 
 import { CustomEditor } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import type { Tier } from "../core/types.ts";
+import type { EntryTier } from "../core/types.ts";
 import { actualModelOf, type RoleModelView } from "../roles/models.ts";
 
 /**
  * 档位色。主题的 success/warning 在 minimal 等主题里是接近灰色的暗色,
  * quick/complex 用了会看着像没变色 —— 所以这两档直接用主题无关的高亮 ANSI;
- * standard 用主题 accent(各主题里都是最鲜明的那个)。
+ * auto/standard 用主题 accent(各主题里都是最鲜明的那个)。
  */
-const TIER_ANSI: Record<Tier, string> = {
+const TIER_ANSI: Record<EntryTier, string> = {
+	auto: "", // 默认入口，与 standard 同走主题 accent
 	quick: "\x1b[38;5;40m", // 亮绿
 	standard: "", // 走主题 accent
 	complex: "\x1b[38;5;208m", // 亮橙
 };
 
-/** 档位着色:standard 用主题 accent,quick/complex 用 ANSI 高亮 */
-function colorize(theme: any, tier: Tier, s: string): string {
-	if (tier === "standard") return theme.fg("accent", s);
+/** 入场选择着色:auto/standard 用主题 accent,quick/complex 用 ANSI 高亮 */
+function colorize(theme: any, tier: EntryTier, s: string): string {
+	if (tier === "auto" || tier === "standard") return theme.fg("accent", s);
 	return `${TIER_ANSI[tier]}${s}\x1b[39m`;
 }
 
@@ -180,10 +181,10 @@ export function withSideBorders(lines: string[], border: (s: string) => string):
 }
 
 /** 当前生效的档位;null = 无档位包裹 */
-let activeTier: Tier | null = null;
+let activeTier: EntryTier | null = null;
 
 /** 设置档位指示:Proxy 包住 Editor,接管 render(标题+placeholder)、handleInput(Esc)、onSubmit(拼命令) */
-export function applyTierIndicator(ctx: any, tier: Tier, onCancel?: () => void, models?: string): void {
+export function applyTierIndicator(ctx: any, tier: EntryTier, onCancel?: () => void, models?: string): void {
 	if (!ctx.hasUI) return;
 	activeTier = tier;
 
@@ -256,10 +257,10 @@ export function applyTierIndicator(ctx: any, tier: Tier, onCancel?: () => void, 
 
 /**
  * 自动包裹:非 / 开头的输入 → 拼上档位命令。
- * quick → /mission quick <text>;standard/complex → /mission new <text>
+ * quick → /mission quick <text>;auto/standard/complex → /mission new <text>
  * (/mission new 会消费 runtime.pendingTier,不必显式带 --tier)
  */
-export function wrapGoal(text: string, tier: Tier | null = activeTier): string {
+export function wrapGoal(text: string, tier: EntryTier | null = activeTier): string {
 	const trimmed = text.trim();
 	if (!trimmed || trimmed.startsWith("/")) return text;
 	if (tier === null || tier === undefined) return text; // 无档位 = 不包裹
@@ -275,7 +276,7 @@ export function clearTierIndicator(ctx: any): void {
 }
 
 /** 选中档位后的完整动作:指示 + 清空编辑器等待输入;onCancel 在 Esc 取消时回调(清 pendingTier) */
-export function applyTierSelection(ctx: any, tier: Tier, onCancel?: () => void, models?: string): void {
+export function applyTierSelection(ctx: any, tier: EntryTier, onCancel?: () => void, models?: string): void {
 	applyTierIndicator(ctx, tier, onCancel, models);
 	ctx.ui.setEditorText("");
 	// 怎么用已经写在 placeholder 上了,toast 只确认命令生效

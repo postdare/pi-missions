@@ -7,7 +7,7 @@
  *   ╭─ MISSIONS ───────────────────────────────── 3 个 mission ─╮
  *   │  任务  模型                                 输入以筛选…   │
  *   │                                                            │
- *   │ ▸ + 开始新任务  standard  任务列表 + 验证闸门  Ctrl+L 换档  │
+ *   │ ▸ + 开始新任务  auto  先读仓库,自动选择实际档位  Ctrl+L 换档 │
  *   │                                                            │
  *   │   状态     更新    进度       档位      目标                │
  *   │ ▸ ● 执行   3min   ███░░ 3/8  standard  CMS 管理端重构      │
@@ -42,7 +42,7 @@ import {
 	windowLines,
 } from "./chrome.ts";
 import { cycleThinking, ROLE_ORDER, type ModelsConfig } from "../roles/models.ts";
-import type { Role } from "../core/types.ts";
+import type { EntryTier, Role } from "../core/types.ts";
 import {
 	filterModels,
 	modelRows,
@@ -58,15 +58,16 @@ interface Theme {
 	bold(text: string): string;
 }
 
-const TIER_DESC: Array<{ id: string; desc: string }> = [
+const TIER_DESC: Array<{ id: EntryTier; desc: string }> = [
+	{ id: "auto", desc: "先读仓库,自动选择实际档位(默认)" },
 	{ id: "quick", desc: "单任务,不落盘,快速循环" },
-	{ id: "standard", desc: "任务列表 + 验证闸门(默认)" },
+	{ id: "standard", desc: "任务列表 + 验证闸门" },
 	{ id: "complex", desc: "里程碑 + 独立验证 + 逐里程碑回归" },
 ];
 
 const TIER_ORDER = TIER_DESC.map((t) => t.id);
 
-type TierId = "quick" | "standard" | "complex";
+type TierId = EntryTier;
 
 /** 紧凑相对时间:表格里只有 7 列,"3min 前" 换成 "3min" */
 function relTime(ts: number, now: number): string {
@@ -473,7 +474,7 @@ export async function openMissionsPanel(ctx: any, l: RepoLayout, cb: PanelCallba
 		/** 选中项:0 = 「开始新任务」行,1..n = 筛选后的 mission */
 		let selected = 0;
 		let detail = false;
-		let tierIdx = 1; // 默认 standard
+		let tierIdx = 0; // 默认 auto；实际执行档位由只读评估后交给 core 裁定
 		let closed = false;
 		let page: PageId = "missions";
 		let roleIdx = 0;

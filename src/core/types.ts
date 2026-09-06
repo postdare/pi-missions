@@ -16,6 +16,9 @@ export type Phase = "define" | "plan" | "do" | "check" | "act" | "done" | "halte
 
 export type Tier = "quick" | "standard" | "complex";
 
+/** 入场选择独立于执行档位；auto 不进入 MissionState.tier。 */
+export type EntryTier = "auto" | Tier;
+
 /**
  * 升级阶梯:1=改实现 2=改方案 3=改问题定义。
  * 每一级对应相位图上的一条反向边:L1 回 DO、L2 回 PLAN、L3 回 DEFINE。

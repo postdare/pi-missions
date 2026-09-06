@@ -165,3 +165,72 @@ test("parseArgs:剥引号不影响 flag 解析", () => {
 test("parseArgs:非白名单的 --xxx 留在目标正文里", () => {
 	assert.equal(parseArgs("new 重构 --legacy 模块").rest, "重构 --legacy 模块");
 });
+
+function autoCommandHarness(pending: string | null = null, chosen: "quick" | "standard" | "complex" = "quick") {
+	const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
+	const calls: string[][] = [];
+	const messages: string[] = [];
+	const runtime = {
+		pendingTier: pending,
+		active: null,
+		config: { missionsDir: "missions" },
+		consumePendingTier() { const value = this.pendingTier; this.pendingTier = null; return value; },
+		startAuto: async (_ctx: any, goal: string) => {
+			calls.push(["auto", goal]);
+			return { id: "auto-id", tier: chosen, phase: chosen === "quick" ? "plan" : "define", reason: "结构化测试依据" };
+		},
+		startNew: async (_ctx: any, goal: string, tier: string) => {
+			calls.push([tier, goal]);
+			return { id: "new-id", phase: "define" };
+		},
+		startQuick: async (_ctx: any, goal: string) => {
+			calls.push(["quick", goal]);
+			return { id: "quick-id", tier: "quick" };
+		},
+		modelsConfig: () => ({}),
+		sessionModelLabel: () => "测试模型",
+	};
+	const pi = {
+		registerCommand: (name: string, command: { handler: (args: string, ctx: any) => Promise<void> }) => commands.set(name, command),
+		sendUserMessage: (message: string) => messages.push(message),
+	};
+	const ctx = { mode: "tui", hasUI: false, ui: { notify: () => {}, setEditorText: () => {}, setEditorComponent: () => {} } };
+	registerCommands(pi, () => runtime as any);
+	return { runtime, calls, messages, run: (args: string) => commands.get("mission")!.handler(args, ctx) };
+}
+
+test("/mission new 默认和显式 auto 都走评估，开场显示实际档位、理由及 quick 不落盘", async () => {
+	for (const args of ["new 目标", "new --tier=auto 目标"]) {
+		const h = autoCommandHarness();
+		await h.run(args);
+		assert.deepEqual(h.calls, [["auto", "目标"]]);
+		assert.match(h.messages.join("\n"), /auto → quick/);
+		assert.match(h.messages.join("\n"), /结构化测试依据/);
+		assert.match(h.messages.join("\n"), /不落盘/);
+	}
+});
+
+test("显式档位优先于待选 auto，待选现有档位优先于默认 auto，成功后统一清理", async () => {
+	for (const tier of ["standard", "complex"] as const) {
+		const explicit = autoCommandHarness("auto");
+		await explicit.run(`new --tier=${tier} 目标`);
+		assert.deepEqual(explicit.calls, [[tier, "目标"]]);
+		assert.equal(explicit.runtime.pendingTier, null);
+		const selected = autoCommandHarness(tier);
+		await selected.run("new 目标");
+		assert.deepEqual(selected.calls, [[tier, "目标"]]);
+		assert.equal(selected.runtime.pendingTier, null);
+	}
+});
+
+test("/mission tier auto 可选；显式 quick 入口不被待选 auto 覆盖", async () => {
+	const selected = autoCommandHarness();
+	await selected.run("tier auto");
+	assert.equal(selected.runtime.pendingTier, "auto");
+	await selected.run("new 目标");
+	assert.deepEqual(selected.calls, [["auto", "目标"]]);
+	const quick = autoCommandHarness("auto");
+	await quick.run("quick 目标");
+	assert.deepEqual(quick.calls, [["quick", "目标"]]);
+	assert.equal(quick.runtime.pendingTier, null);
+});
