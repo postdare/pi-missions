@@ -151,11 +151,25 @@ export function registerCommands(pi: any, getRuntime: GetRuntime): void {
 						return;
 					}
 					if (tier === "auto") {
-						const r = await rt.startAuto(ctx, rest);
-						if ("error" in r) return notifyUsage(ctx, r.error);
+						// 评估通常要一分钟左右。不能 await 在 slash command handler 里 —— pi 会等
+						// handler 返回后才接下一条命令，那样 /missions 与 /mission abort 看起来都
+						// “没反应”。Runtime 自己持有 admission 身份、AbortController 与迟到结果闸门，
+						// 所以这里安全地只负责启动，完成后再异步投递一次 kickoff。
+						const assessment = rt.startAuto(ctx, rest);
 						rt.pendingTier = null;
 						clearTierIndicator(ctx);
-						pi.sendUserMessage(autoKickoff(rt.config.missionsDir, r, rest), { deliverAs: "followUp" });
+						void assessment
+							.then((r) => {
+								if ("error" in r) {
+									if (rt.sessionActive !== false) notifyUsage(ctx, r.error);
+									return;
+								}
+								if (rt.sessionActive === false) return;
+								pi.sendUserMessage(autoKickoff(rt.config.missionsDir, r, rest), { deliverAs: "followUp" });
+							})
+							.catch((error: unknown) => {
+								if (rt.sessionActive !== false) notifyUsage(ctx, `auto 评估失败:${error instanceof Error ? error.message : String(error)}`);
+							});
 						return;
 					}
 					const r = await rt.startNew(ctx, rest, tier);

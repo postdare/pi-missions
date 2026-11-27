@@ -205,6 +205,35 @@ test("评估期间常驻卡就挂上去了，进度一路走到卡上，结束�
 	assert.doesNotMatch(probe.rendered() ?? "", /auto 选档/);
 });
 
+test("auto 卡可从空输入框按 ↓ 聚焦并按 ↵ 打开实时详情", async () => {
+	let release!: () => void;
+	const h = setup(async () => {
+		await new Promise<void>((resolve) => { release = resolve; });
+		return { assessment: small };
+	});
+	const probe = widgetProbe();
+	let listener: ((data: string) => { consume?: boolean } | void) | undefined;
+	let opened = 0;
+	h.ctx.hasUI = true;
+	h.ctx.ui = {
+		...h.ctx.ui,
+		setWidget: probe.setWidget,
+		getEditorText: () => "",
+		onTerminalInput: (fn: typeof listener) => { listener = fn; return () => { listener = undefined; }; },
+		custom: async () => { opened++; },
+	};
+	const starting = h.rt.startAuto(h.ctx, "检查 auto 交互");
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.ok(listener, "auto 评估卡必须进入 widget 焦点链");
+	assert.equal(listener!("\x1b[B")?.consume, true);
+	assert.match(probe.rendered() ?? "", /▸/, "聚焦后常驻卡应显示选中态");
+	assert.equal(listener!("\r")?.consume, true);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(opened, 1, "回车应打开 auto 实时详情");
+	release();
+	await starting;
+});
+
 test("评估失败后卡要收掉，保守建成的 standard 接管常驻卡", async () => {
 	const h = setup(async () => ({ assessment: null, failure: "模型不可用" }));
 	const probe = widgetProbe();

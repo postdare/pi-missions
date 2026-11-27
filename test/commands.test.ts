@@ -210,6 +210,43 @@ test("/mission new 默认和显式 auto 都走评估，开场显示实际档位�
 	}
 });
 
+test("/mission new auto 不等待评估完成，后续 slash 命令可立即处理", async () => {
+	const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
+	const messages: string[] = [];
+	const notifications: string[] = [];
+	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-auto-command-"));
+	let release!: () => void;
+	const assessment = new Promise<any>((resolve) => { release = () => resolve({ id: "auto-id", tier: "quick", phase: "plan", reason: "完成" }); });
+	const runtime = {
+		pendingTier: null,
+		active: null,
+		config: { missionsDir: "missions" },
+		layout: layout(cwd, "missions"),
+		consumePendingTier: () => null,
+		startAuto: () => assessment,
+	};
+	const pi = {
+		registerCommand: (name: string, command: { handler: (args: string, ctx: any) => Promise<void> }) => commands.set(name, command),
+		sendUserMessage: (message: string) => messages.push(message),
+	};
+	const ctx = {
+		mode: "tui", hasUI: false,
+		ui: { notify: (message: string) => { notifications.push(message); } },
+	};
+	registerCommands(pi, () => runtime as any);
+	let settled = false;
+	const command = commands.get("mission")!.handler("new 目标", ctx).then(() => { settled = true; });
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(settled, true, "命令处理器不能被整段 auto 评估占住");
+	assert.deepEqual(messages, [], "评估完成前不能提前 kickoff");
+	await commands.get("missions")!.handler("", ctx);
+	assert.ok(notifications.some((message) => message.includes("没有历史 mission")), "评估期间 /missions 必须立即响应");
+	release();
+	await command;
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(messages.length, 1, "评估完成后只发送一次 kickoff");
+});
+
 test("显式档位优先于待选 auto，待选现有档位优先于默认 auto，成功后统一清理", async () => {
 	for (const tier of ["standard", "complex"] as const) {
 		const explicit = autoCommandHarness("auto");

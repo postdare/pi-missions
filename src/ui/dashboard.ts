@@ -450,13 +450,12 @@ export function renderWidgetCard(
 
 /**
  * auto 入场评估的常驻卡。**它是这张卡在没有 mission 时唯一会出现的形态** ——
- * 评估跑在 `/mission new` 的 await 里，此刻 `Runtime.active` 还是 null，
- * 没有这一行屏幕上就是一分钟以上的全静止(真机事故:人当成命令没反应退出了 pi，
- * 而退出正好取消评估，于是"什么都没发生"是字面意义上的)。
+ * 评估在后台运行，此刻 `Runtime.active` 还是 null。没有这一行屏幕上就是一分钟以上的
+ * 全静止(真机事故:人当成命令没反应退出了 pi，而退出正好取消评估，于是
+ * "什么都没发生"是字面意义上的)。
  *
  * 排版守 renderWidgetCard 的同一套规矩:常驻 chrome 单行密排、不折行、不右对齐。
- * 也**不进焦点链** —— 没有活跃 mission 时 widget-keys 不介入(方向键要留给编辑器)，
- * 所以这里既没有选中态也不用 CURSOR，不去邀请一次按不动的上下键。
+ * 它和正常 mission 卡共用焦点链:空输入框按 ↓ 聚焦，↵ 打开实时详情。
  *
  * 一行里的优先级:锚(还活着吗 / 走了多久 / 上限多少)→ 在读哪儿 → 读了几个 →
  * 怎么取消。取消提示排在最后但**必须尽量留住**:评估期间能中止这件事没有别的地方说。
@@ -464,25 +463,30 @@ export function renderWidgetCard(
  * 图标复用 PLAN 的 ◇(空心 = 还没动手),不新造字形。和相位徽标撞不上 ——
  * 这张卡只在没有活跃 mission 时出现,两者不可能同屏。
  */
-export function renderAutoCard(theme: LineTheme, live: LiveAutoState, now = Date.now(), width = 120): string[] {
+export function renderAutoCard(
+	theme: LineTheme,
+	live: LiveAutoState,
+	now = Date.now(),
+	width = 120,
+	selected = false,
+): string[] {
 	const t = theme ?? PLAIN;
 	// 耗时/上限绑成一截放进锚:两个数字一起才回答"它会不会一直转下去"。
 	const cap = fmtCheckDuration(live.timeoutMs);
 	const anchor = t.fg("accent", "◇ auto 选档") + t.fg("dim", ` ${fmtCheckDuration(Math.max(0, now - live.startedAt))}/${cap}`);
 	const p = live.progress;
-	return [
-		packLine(
-			t,
-			[
-				anchor,
-				p.activity ? t.fg("dim", p.activity) : "",
-				p.reads > 0 ? t.fg("dim", `${p.reads} 次读取`) : "",
-				t.fg("dim", "/mission abort 取消"),
-			],
-			width,
-			1,
-		),
-	];
+	const line = packLine(
+		t,
+		[
+			anchor,
+			p.activity ? t.fg("dim", p.activity) : "",
+			p.reads > 0 ? t.fg("dim", `${p.reads} 次读取`) : "",
+			t.fg("dim", "/mission abort 取消"),
+		],
+		width,
+		1,
+	);
+	return [selected ? highlightRow(t, line, width) : line];
 }
 
 // ─────────────────────────── tab:概览 ───────────────────────────

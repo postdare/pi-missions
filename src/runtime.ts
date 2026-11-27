@@ -47,6 +47,7 @@ import { appendLog } from "./store/log.ts";
 import { computeGitTreeFingerprint, ensureInfoExclude, isGitRepo } from "./store/git.ts";
 import { loadCheckState, removeCheckState, type CheckState } from "./store/check.ts";
 import { renderAutoCard, renderWidgetCard } from "./ui/dashboard.ts";
+import { openAutoDetail } from "./ui/auto-detail.ts";
 import { boardActive, boardTrace } from "./ui/board.ts";
 import { openBoardOverlay } from "./ui/board-overlay.ts";
 import { WIDGET_NAV_IDLE, classifyWidgetKey, decideWidgetNav, type WidgetNavState } from "./ui/widget-keys.ts";
@@ -302,6 +303,7 @@ export class Runtime {
 	): Promise<{ id: string; tier: Tier; phase: Phase; reason: string } | { error: string }> {
 		if (this.busy()) return { error: "已有进行中的 mission 或 auto 评估,先中止当前流程" };
 		if (this.closed) return { error: "会话已结束" };
+		const cleanGoal = sanitizeGoal(goal);
 		const requestId = crypto.randomUUID();
 		const started = await this.applyEvent({ type: "AUTO_ADMISSION_STARTED", requestId }, ctx);
 		if (started.error) return { error: started.error };
@@ -315,7 +317,12 @@ export class Runtime {
 		let created = false;
 		// 卡先立起来,再去起子会话:建会话本身可能花掉好几秒,那段静止和评估期间的
 		// 静止对人是一回事。
-		this.liveAuto = { startedAt: Date.now(), timeoutMs: AUTO_ASSESSMENT_TIMEOUT_MS, progress: { reads: 0, activity: "" } };
+		this.liveAuto = {
+			goal: cleanGoal,
+			startedAt: Date.now(),
+			timeoutMs: AUTO_ASSESSMENT_TIMEOUT_MS,
+			progress: { reads: 0, activity: "" },
+		};
 		this.refreshWidget(ctx);
 		let run: AutoAssessmentRun;
 		try {
@@ -324,7 +331,7 @@ export class Runtime {
 			try {
 				run = await this.runAutoAssessment({
 					cwd: this.cwd,
-					goal: sanitizeGoal(goal),
+					goal: cleanGoal,
 					model: configured ?? ctx.model,
 					thinkingLevel: cfg?.thinking ?? DEFAULT_THINKING.planner,
 					timeoutMs: AUTO_ASSESSMENT_TIMEOUT_MS,
@@ -352,7 +359,6 @@ export class Runtime {
 			// 启动前所有可能让出事件循环的预检都在原子提交之前完成。取消可能在
 			// isGitRepo 期间抢先消费 admission；那样下面的 FINISHED 会被 core 拒绝，
 			// 提交回调根本不会运行，不会留下需要回滚的 CURRENT/SNAPSHOT。
-			const cleanGoal = sanitizeGoal(goal);
 			const l = this.layout;
 			let git: boolean;
 			try {
@@ -1964,11 +1970,11 @@ export class Runtime {
 	private refreshWidgetUnsafe(ctx: any): void {
 		// auto 评估:还没有 mission,但屏幕上必须有东西在动。这一段要排在下面的
 		// "没有活跃 mission 就清空"之前 —— 那句正是 auto 期间界面全黑的原因。
-		// 不 bindWidgetKeys:没有活跃 mission 时方向键归编辑器(widget-keys 的守卫之一),
-		// 这张卡是只读展示,不进焦点链。
+		// auto 虽然还没有 MissionState，也是一张真实可操作的卡:空输入框按 ↓ 聚焦，
+		// ↵ 打开实时详情。三层放行守卫仍由 widget-keys 的纯函数统一裁决。
 		if (this.liveAuto) {
 			const live = this.liveAuto;
-			this.unbindWidgetKeys();
+			this.bindWidgetKeys(ctx);
 			ctx.ui.setWidget(
 				"missions",
 				(tui: any, theme: any) => {
@@ -1976,7 +1982,8 @@ export class Runtime {
 					const timer = setInterval(() => tui.requestRender(), 500);
 					timer.unref();
 					return {
-						render: (width: number) => renderAutoCard(theme, live, Date.now(), Math.min(width, 120)),
+						render: (width: number) =>
+							renderAutoCard(theme, live, Date.now(), Math.min(width, 120), this.widgetNav.focus === "card"),
 						invalidate: () => {},
 						dispose: () => clearInterval(timer),
 					};
@@ -2106,6 +2113,7 @@ export class Runtime {
 			const uiCtx = this.widgetCtx;
 			if (!uiCtx) return;
 			const a = this.active;
+			const auto = this.liveAuto;
 			const checkState =
 				this.liveCheckState ??
 				(a && !a.inMemory ? loadCheckState(statePaths(this.layout, a.state.missionId).checkJson) : null);
@@ -2121,7 +2129,7 @@ export class Runtime {
 				key: classifyWidgetKey(data),
 				editorEmpty,
 				customUiOpen: customUiOpen(),
-				hasCard: !!a && a.state.phase !== "done" && a.state.phase !== "halted",
+				hasCard: !!auto || (!!a && a.state.phase !== "done" && a.state.phase !== "halted"),
 				boardActive: boardActive(view),
 				allowEscape: !this.liveScout,
 				traceLen: boardTrace(view).length,
@@ -2136,7 +2144,12 @@ export class Runtime {
 			// 卡就会继续反白、↑↓ 继续归 widget 管 —— 失灵的是输入框的 ↑ 历史回溯,
 			// 和 ctrl+m 劫持回车同级(CLAUDE.md「UI 层的四个坑」第四条)。
 			// 判定不进 widget-keys.ts:那个纯函数只在按键时被调用,看不见这一刻。
-			if (decided.openStatus) this.afterOverlay(uiCtx, this.openStatus?.(uiCtx));
+			if (decided.openStatus) {
+				const opened = auto
+					? openAutoDetail(uiCtx, () => this.liveAuto)
+					: this.openStatus?.(uiCtx);
+				this.afterOverlay(uiCtx, opened);
+			}
 			if (decided.openBoard) {
 				// ↓ 弹出看板 overlay:打开的是**子 agent 的会话回放**(和主 agent
 				// 一样的会话流)。overlay 自己管 ↑↓/↵,关掉之后焦点留在常驻卡上,

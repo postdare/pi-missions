@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { initialState } from "../src/core/machine.ts";
 import type { MissionPlan } from "../src/store/mission.ts";
 import { acLines, overviewLines, renderAutoCard, renderWidgetCard, taskBlocks, taskLines } from "../src/ui/dashboard.ts";
+import { renderAutoDetail } from "../src/ui/auto-detail.ts";
 import { modelRows, modelsFooter, pickerRows, type ModelsPageData } from "../src/ui/models-page.ts";
 import { renderTaskDetail } from "../src/ui/task-detail.ts";
 import { renderStatus } from "../src/ui/status-view.ts";
@@ -99,9 +100,9 @@ test("模型页的三种状态都不会用到不存在的颜色名", () => {
 
 test("auto 评估卡的颜色名合法 —— 它是没有 mission 时唯一会渲染的常驻卡", () => {
 	for (const progress of [{ reads: 0, activity: "" }, { reads: 3, activity: "读 src/a.ts" }]) {
-		assert.doesNotThrow(() =>
-			renderAutoCard(strictTheme, { startedAt: 0, timeoutMs: 180_000, progress }, 12_000, 100),
-		);
+		const live = { goal: "检查主题", startedAt: 0, timeoutMs: 180_000, progress };
+		assert.doesNotThrow(() => renderAutoCard(strictTheme, live, 12_000, 100));
+		assert.doesNotThrow(() => renderAutoDetail(strictTheme, live, 12_000, 80));
 	}
 });
 

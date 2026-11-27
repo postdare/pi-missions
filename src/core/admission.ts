@@ -56,6 +56,8 @@ export interface AutoAssessmentProgress {
 
 /** widget 渲染 auto 评估所需的全部东西。timeoutMs 用来显示硬上限,不是装饰 —— 人要知道它不会永远转下去 */
 export interface LiveAutoState {
+	/** 经 sanitizeGoal 清理后的原始目标；详情页需要它解释“正在替哪个任务选档” */
+	goal: string;
 	startedAt: number;
 	timeoutMs: number;
 	progress: AutoAssessmentProgress;

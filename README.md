@@ -156,6 +156,10 @@ LLM 可调用的工具五个,按相位分发:`mission_ask` / `mission_define`(DE
 
 输入框里只要有字,方向键就还是编辑器的;`/missions`、评审页开着时也不接管。
 
+auto 只读评估期间也使用同一条焦点链:空输入框按 `↓` 选中 `◇ auto 选档`，按 `↵`
+打开实时详情(目标、耗时上限、读取次数与最近活动)。评估在后台运行，不会占住命令处理器；
+此时仍可打开 `/missions`，或输入 `/mission abort` 取消。
+
 ### 状态视图与任务详情页 (`/mission status`)
 
 运行 `/mission status` 或在 `/missions` 列表中按 `Enter` 打开活动 mission 详情:
@@ -235,8 +239,9 @@ LLM 可调用的工具五个,按相位分发:`mission_ask` / `mission_define`(DE
 | 换脑 | 不换 | 水位/升级触发 | 每任务换 + 升级换 |
 | 熔断阈值 | 2 | 3 | 3 |
 
-**默认 auto 不是第四档。** `/mission new` 会先启动一个不落盘的只读评估会话，只开放
-`read/grep/find/ls`，模型提交结构化事实后由 `core/tier.ts` 的 `evaluateAutoTier()` 裁定:
+**默认 auto 不是第四档。** `/mission new` 会在后台启动一个不落盘的只读评估会话，只开放
+`read/grep/find/ls`；评估期间 `/missions` 与 `/mission abort` 等命令仍可响应。模型提交结构化事实后
+由 `core/tier.ts` 的 `evaluateAutoTier()` 裁定:
 只有明确为单任务、单条完成判据、预计改动不超过 5 个精确路径且不触及公开 API 才选 quick；
 目标明确要求至少两个独立交付物和逐里程碑验证才选 complex；信息不足、依据不足或矛盾一律
 保守选 standard。结果直接继续，不增加确认页；界面会显示实际档位与理由，quick 另行提示不落盘。

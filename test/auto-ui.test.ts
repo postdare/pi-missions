@@ -9,6 +9,7 @@ import { layout } from "../src/store/paths.ts";
 import { openMissionsPanel, renderPanel } from "../src/ui/panel.ts";
 import { applyTierIndicator, wrapGoal } from "../src/ui/tier-indicator.ts";
 import { renderAutoCard } from "../src/ui/dashboard.ts";
+import { renderAutoDetail } from "../src/ui/auto-detail.ts";
 
 const colors = new Set(["accent", "border", "borderAccent", "borderMuted", "success", "error", "warning", "muted", "dim", "text"]);
 const backgrounds = new Set(["selectedBg"]);
@@ -96,8 +97,28 @@ test("auto 面板四种入口的文本观感与快照一致", () => {
 	assert.equal(current, fs.readFileSync(SNAPSHOT, "utf8"), "auto UI 观感变化；确认后用 UPDATE_SNAPSHOTS=1 重生成");
 });
 
+test("auto 详情页完整显示目标、进度与取消入口，盒行不越界", () => {
+	const live = {
+		goal: "修复 auto 评估期间 slash 命令无响应并允许从常驻卡查看详情",
+		startedAt: 0,
+		timeoutMs: 180_000,
+		progress: { reads: 7, activity: "读取 src/runtime.ts 的 auto 入场逻辑" },
+	};
+	for (const width of [40, 56, 80, 120]) {
+		const lines = renderAutoDetail(strictTheme, live, 42_000, width);
+		for (const line of lines) assert.ok(visibleWidth(line) <= width, `w=${width} 详情页越界`);
+		for (const line of lines.slice(0, -1)) assert.equal(visibleWidth(line), width, `w=${width} 盒行没有对齐`);
+		const text = stripTerminalSequences(lines.join("\n"));
+		assert.match(text, /auto 选档详情/);
+		assert.match(text, /目标/);
+		assert.match(text, /7 次只读工具调用/);
+		assert.match(text, /上限 3m0s/);
+		assert.match(text, /mission abort/);
+	}
+});
+
 test("auto 常驻卡:严格主题、任意宽度都是不越界的单行，锚永远留住", () => {
-	const live = { startedAt: 0, timeoutMs: 180_000, progress: { reads: 7, activity: "读 src/ui/board.ts" } };
+	const live = { goal: "修复 auto 交互", startedAt: 0, timeoutMs: 180_000, progress: { reads: 7, activity: "读 src/ui/board.ts" } };
 	for (const width of [24, 40, 56, 80, 120, 200]) {
 		const lines = renderAutoCard(strictTheme, live, 42_000, width);
 		assert.equal(lines.length, 1, `w=${width} 不止一行 —— 常驻 chrome 的高度是永久成本`);
